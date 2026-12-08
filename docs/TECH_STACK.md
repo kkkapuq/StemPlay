@@ -39,7 +39,7 @@ Python MLX는 호환성을 자동 해결하는 대안이 아니다. 그 경로�
 
 ## 배포와 버전
 
-기존 목표는 macOS 15+ / Apple Silicon 우선이다. Swift/Xcode/MLX/Python·모델 버전은 검증 후 고정한다. 검증 Mac은 M2 Pro·16 GiB이며 Scarlett 세대는 미확인이다. Intel 지원을 암묵적으로 약속하지 않는다.
+기존 목표는 macOS 15+ / Apple Silicon 우선이다. Swift/Xcode/MLX/Python·모델 버전은 검증 후 고정한다. 검증 Mac은 M2 Pro·16 GiB이며 Scarlett Solo 4세대에서 반주와 악기의 동시 출력을 확인했다. Intel 지원을 암묵적으로 약속하지 않는다.
 
 사용료 무료와 서명·공증·배포에 드는 개발자 비용은 구분한다. 배포 채널, 서명 여부, Python 런타임 및 모델 동봉/다운로드 방식은 미정이다. 모델 준비 후 오프라인 사용은 필수다. 검증 전 설치 명령·패키지 이름·모델 다운로드 URL을 지어내지 않는다.
 

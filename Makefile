@@ -1,7 +1,7 @@
 SWIFTC = xcrun swiftc
 SDK = $(shell xcrun --sdk macosx --show-sdk-path)
 FLAGS = -sdk $(SDK) -module-cache-path .build/ModuleCache -target $(shell uname -m)-apple-macos15.0 -parse-as-library
-MIXER = Sources/StemPlay/Infrastructure/Audio/StemMixer.swift
+MIXER = $(wildcard Sources/StemPlay/Infrastructure/Audio/*.swift)
 
 # Some Command Line Tools installations include both versions of SwiftBridging.
 SWIFT_INCLUDE := $(abspath $(dir $(shell xcrun -f swiftc))/../include/swift)
@@ -21,9 +21,9 @@ run: build
 test: .build/StemMixerTests
 	.build/StemMixerTests
 
-.build/StemPlay: Sources/StemPlay/Infrastructure/AI/SongSeparator.swift $(MIXER) Sources/StemPlay/Presentation/StemPlayApp.swift | $(OVERLAY)
+.build/StemPlay: Resources/Info.plist Sources/StemPlay/Infrastructure/AI/SongSeparator.swift $(MIXER) Sources/StemPlay/Presentation/StemPlayApp.swift | $(OVERLAY)
 	@mkdir -p .build
-	$(SWIFTC) $(FLAGS) $^ -o $@
+	$(SWIFTC) $(FLAGS) -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker Resources/Info.plist $(filter %.swift,$^) -o $@
 
 .build/StemMixerTests: $(MIXER) Tests/StemPlayTests/StemMixerTests.swift | $(OVERLAY)
 	@mkdir -p .build

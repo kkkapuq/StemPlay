@@ -2,7 +2,7 @@ import AVFoundation
 
 @main
 enum StemMixerTests {
-    static func main() throws {
+    static func main() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -51,6 +51,56 @@ enum StemMixerTests {
         try check([0.125, 0.0625, 0.125, 0, 0.03125, 0.125])
         mixer.setVolume(0.5, for: .guitar, muted: false)
         try check([0.125, 0.0625, 0.125, 0.0625, 0.03125, 0.125])
+        try await checkInputRouting()
         print("PASS: six aligned stems, independent track gains and mutes")
+    }
+
+    static func checkInputRouting() async throws {
+        let engine = AVAudioEngine()
+        let input = AVAudioPlayerNode()
+        let backing = AVAudioPlayerNode()
+        let matrix = try await InstrumentMonitor.makeUnit()
+        let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | 4)!
+        let four = AVAudioFormat(standardFormatWithSampleRate: 44100, channelLayout: layout)
+        let stereo = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
+        try engine.enableManualRenderingMode(.offline, format: stereo, maximumFrameCount: 512)
+        for node in [input, backing, matrix] as [AVAudioNode] { engine.attach(node) }
+        engine.connect(input, to: matrix, format: four)
+        engine.connect(matrix, to: engine.mainMixerNode, format: stereo)
+        engine.connect(backing, to: engine.mainMixerNode, format: stereo)
+        func schedule(_ player: AVAudioPlayerNode, _ format: AVAudioFormat, _ values: [Float]) {
+            let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096)!
+            b.frameLength = b.frameCapacity
+            for (channel, value) in values.enumerated() {
+                b.floatChannelData![channel].update(repeating: value, count: 4096)
+            }
+            player.scheduleBuffer(b)
+        }
+        schedule(input, four, [0.1, 0.2, 0.3, 0.4])
+        schedule(backing, stereo, [0.01, 0.02])
+        let route = InstrumentMonitor(unit: matrix, channels: 4)
+        route.enableMeter()
+        engine.prepare()
+        try route.route(channel: 1, gain: 0)
+        try engine.start()
+        try route.route(channel: 1, gain: 0.5)
+        defer { engine.stop() }
+        input.play()
+        backing.play()
+        let output = AVAudioPCMBuffer(pcmFormat: stereo, frameCapacity: 512)!
+        for (channel, gain, expected) in [(1, Float(0.5), Float(0.05)), (2, 0.5, 0.1), (2, 0, 0)] {
+            if channel != 1 { try route.route(channel: channel, gain: gain) }
+            for _ in 0..<2 {
+                let status = try engine.renderOffline(512, to: output)
+                precondition(status == .success)
+            }
+            guard let level = route.inputLevel(channel: channel), level > -60, level < 0 else { fatalError("missing input meter") }
+            if gain > 0 { precondition((route.outputLevel() ?? -120) > -60) }
+            for side in 0..<2 {
+                let value = output.floatChannelData![side][511]
+                precondition(abs(value - expected - Float(side + 1) * 0.01) < 0.0001, "unexpected monitor mix: \(value)")
+            }
+        }
+        print("PASS: four-channel input selection, stereo monitor gain and independent backing")
     }
 }

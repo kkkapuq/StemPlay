@@ -16,13 +16,17 @@ final class StemMixer {
     private var nodes: [Stem: AVAudioPlayerNode] = [:]
     private var files: [Stem: AVAudioFile] = [:]
 
+    private(set) var monitor: InstrumentMonitor?
+
+    private let backingGain: Float = 0.25
+
     init() {
         for stem in Stem.allCases {
             let node = AVAudioPlayerNode()
+            node.volume = backingGain
             nodes[stem] = node
             engine.attach(node)
         }
-        engine.mainMixerNode.outputVolume = 0.25
     }
 
     func load(_ directory: URL) throws {
@@ -47,13 +51,13 @@ final class StemMixer {
     }
 
     func setVolume(_ value: Float, for stem: Stem, muted: Bool) {
-        nodes[stem]?.volume = muted ? 0 : value
+        nodes[stem]?.volume = muted ? 0 : value * backingGain
     }
 
     func play(completion: @escaping () -> Void) throws {
         guard files.count == Stem.allCases.count else { throw PlaybackError(message: "스템 폴더를 선택하세요.") }
         stop()
-        try engine.start()
+        if !engine.isRunning { try engine.start() }
         for (stem, file) in files {
             nodes[stem]!.scheduleFile(file, at: nil, completionCallbackType: .dataPlayedBack) { _ in
                 if stem == .vocals { completion() }
@@ -70,7 +74,40 @@ final class StemMixer {
 
     func stop() {
         nodes.values.forEach { $0.stop() }
-        engine.stop()
+        if monitor == nil { engine.stop() }
+    }
+
+    func enableMonitor(unit: AVAudioUnit, channel: Int, gain: Float) throws {
+        guard InputDevice.current()?.name.localizedCaseInsensitiveContains("Scarlett") == true else {
+            throw PlaybackError(message: "시스템 설정 → 사운드 → 입력에서 Scarlett을 선택하세요.")
+        }
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount >= channel,
+              let stereo = AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 2)
+        else { throw PlaybackError(message: "선택한 Scarlett 입력 채널을 열 수 없습니다.") }
+        let route = InstrumentMonitor(unit: unit, channels: Int(format.channelCount))
+        engine.attach(unit)
+        engine.connect(input, to: unit, format: format)
+        engine.connect(unit, to: engine.mainMixerNode, format: stereo)
+        monitor = route
+        do {
+            route.enableMeter()
+            engine.prepare()
+            try route.route(channel: channel, gain: 0)
+            if !engine.isRunning { try engine.start() }
+            try route.route(channel: channel, gain: gain)
+        } catch {
+            disableMonitor()
+            throw error
+        }
+    }
+
+    func disableMonitor() {
+        guard let monitor else { return }
+        engine.disconnectNodeInput(monitor.unit)
+        engine.detach(monitor.unit)
+        self.monitor = nil
     }
 
     var outputName: String? {
