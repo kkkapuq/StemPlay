@@ -13,7 +13,7 @@
 - 사용자 확정: 완전 무료, 서버 없는 로컬 처리, macOS only, MVP 우선.
 - 기존 설계안 유지: Swift/SwiftUI, AVAudioEngine/Core Audio, MLX+HTDemucs 후보, WAV와 JSON 저장.
 - 기존 목표 환경: macOS 15 이상, Apple Silicon 우선. 실제 최소 버전과 Intel 지원은 검증 전이다.
-- P0: 파일 가져오기, 원곡 하나에서 Vocals · Drums · Bass · Guitar · Piano · Other 6트랙 자동 분리, 진행 상태·취소, 동기화 재생·탐색, 볼륨·Mute·Solo, 악기 입력 모니터링, 출력 장치, OBS 전달, 프로젝트 저장·복원.
+- P0: 파일 가져오기, 원곡 하나에서 Vocals · Drums · Bass · Guitar · Piano · Other 6트랙 자동 분리, 진행 상태·취소, 동기화 재생·탐색, 볼륨·Mute·Solo, 악기 입력 모니터링, 출력 장치, 프로젝트 저장·복원.
 - P1: 파형, 구간 반복, EQ, Audio Unit 효과.
 - P2: BPM·피치, 녹음. 원래 언급된 실시간 입력 AI 분리·영상 입력은 장기 검토이며 이번 MVP에 포함하지 않는다.
 
