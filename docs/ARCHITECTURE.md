@@ -1,6 +1,6 @@
 # 시스템 아키텍처 및 오디오 엔진
 
-상태: 설계안. 구현·기기 검증 전. 이전 대화의 계층 구조와 사전 분리 원칙을 보존했으며, 인터페이스·상태·저장 규칙은 이번 보완안이다.
+상태: MVP 목표 구조. 6스템 분리·재생 경로 구현, Scarlett 실기기 검증 대기. 이전 대화의 계층 구조와 사전 분리 원칙을 보존했으며, 인터페이스·상태·저장 규칙은 이번 보완안이다.
 
 ## 전체 구조
 
@@ -28,23 +28,23 @@ Domain은 프로젝트·스템·믹서 상태와 포트를 정의하고, Infrast
 | Infrastructure/Storage | WAV/JSON·검증·원자적 저장 | LocalProjectRepository.swift |
 | Resources / Tests | 리소스 및 검증 자산 | 구현 승인 후 생성 |
 
-위 파일명은 계획이며 현재 존재하는 소스 파일이 아니다.
+현재 구현은 StemPlayApp.swift(가져오기·믹서 UI), SongSeparator.swift(로컬 분리 프로세스), Tools/M03/separate.py(추론·WAV 생성), StemMixer.swift(동기 재생)로 구성된다. 표의 저장·복원 서비스는 후속 구현 대상이다.
 
 ## 분리와 재생의 경계
 
-분리 흐름: 입력 검사 → PCM 디코딩 → 모델 요구 포맷 변환 → 청크 추론·결합 → 4스템 정렬·길이 검증 → 임시 디렉터리에 WAV 저장 → manifest와 함께 완료 상태로 반영.
+분리 흐름: 입력 검사 → PCM 디코딩 → 모델 요구 포맷 변환 → 청크 추론·결합 → 6스템 정렬·길이 검증 → 임시 디렉터리에 WAV 저장 → manifest와 함께 완료 상태로 반영.
 
 재생 흐름: 완료된 WAV 열기 → 공통 시간축에 예약 → 스템 gain/Mute/Solo → 악기 입력과 믹싱 → 출력. 재생에 원본 재분리나 모델 실행은 필요하지 않다.
 
-StemSeparator의 개념 계약은 입력 파일, 모델 식별자, 출력 임시 위치, 취소 토큰을 받아 상태 이벤트와 결과 4개를 반환하는 것이다. 결과에는 역할, 상대 경로, sample rate, channel count, frame count, 모델 버전이 포함된다. 실제 Swift API 서명은 미정이다.
+StemSeparator의 개념 계약은 입력 파일, 모델 식별자, 출력 임시 위치, 취소 토큰을 받아 상태 이벤트와 결과 6개를 반환하는 것이다. 결과에는 역할, 상대 경로, sample rate, channel count, frame count, 모델 버전이 포함된다. 출력 역할은 vocals, drums, bass, guitar, piano, other이며 각 역할이 정확히 하나씩 있어야 한다. htdemucs_6s의 각 출력을 역할명으로 식별해 같은 이름의 WAV에 일대일 저장한다. Piano와 Other는 각각 독립된 믹서 상태를 저장·복원한다. 기타를 포함한 기존 Other를 복제하면 같은 소리가 두 번 믹싱되므로 완료 상태로 처리할 수 없다. 실제 Swift API 서명은 미정이다.
 
-Swift MLX 구현을 우선 검증하고, 불가능하면 별도 로컬 Python MLX worker를 검토한다. worker 사용 시 프로세스 인자로 경로를 전달하고 shell 문자열 보간을 피한다. 진행 이벤트와 진단 로그를 분리하고 취소 시 하위 프로세스까지 종료·임시 파일 정리한다. worker의 모델 구현·번들링도 미검증이다.
+M0.3은 별도 로컬 Python MLX worker로 검증한다. worker 사용 시 프로세스 인자로 경로를 전달하고 shell 문자열 보간을 피한다. 진행 이벤트와 진단 로그를 분리하고 취소 시 하위 프로세스까지 종료·임시 파일 정리한다. worker의 앱 번들링은 미검증이다.
 
 ## 오디오 그래프
 
 ```mermaid
 flowchart TD
-    STEMS[Four WAV player nodes] --> GAINS[Per-stem gain and mute]
+    STEMS[Six WAV player nodes] --> GAINS[Per-stem gain and mute]
     GAINS --> MIX[Master mixer]
     INPUT[Selected instrument input] --> MON[Monitor gain and switch]
     MON --> MIX
@@ -86,7 +86,7 @@ OBS 테스트는 헤드폰 모니터링, 반주+악기 수신, 중복 경로 없
 
 ## 저장 형식 — 보완안
 
-프로젝트 디렉터리에 `project.json`, `stems/vocals.wav`, `stems/drums.wav`, `stems/bass.wav`, `stems/other.wav`를 둔다. 원본 복사는 선택 정책으로 추후 확정하며 재생은 보관된 스템으로 독립 가능해야 한다.
+프로젝트 디렉터리에 `project.json`, `stems/vocals.wav`, `stems/drums.wav`, `stems/bass.wav`, `stems/guitar.wav`, `stems/piano.wav`, `stems/other.wav`를 둔다. 원본 복사는 선택 정책으로 추후 확정하며 재생은 보관된 스템으로 독립 가능해야 한다.
 
 manifest 필드: schemaVersion, projectID, name, source 표시 정보/해시, modelID/version, stem 상대 경로와 오디오 형식·frame count, 각 gain/mute/solo, monitor 설정. 장치 ID는 선택 힌트이며 로딩 시 현재 연결과 권한을 다시 검사한다. 모니터링은 재개 시 안전하게 꺼진 상태로 시작한다.
 
