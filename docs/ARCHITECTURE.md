@@ -50,10 +50,9 @@ flowchart TD
     MON --> MIX
     MIX --> OUT[Selected output device]
     OUT --> HEAR[Headphones / Scarlett]
-    OUT -. verified route .-> OBS[OBS capture]
 ```
 
-OBS 연결은 추상 경로다. 이 그림이 임의 장치 다중 출력이나 자동 Loopback을 보장하지 않는다. 입력과 스템은 같은 최종 믹스에 포함되어야 한다.
+입력과 스템은 같은 최종 믹스에 포함되어야 한다.
 
 M0.2에서는 시스템 기본 입력이 Scarlett일 때 입력 노드를 Apple Matrix Mixer에 연결한다. 물리 입력 1·2 중 선택한 채널만 양쪽 출력에 보내고 나머지 교차점의 게인은 0으로 둔다. 모니터가 켜져 있으면 반주 정지 후에도 입력 엔진을 유지한다.
 
@@ -78,13 +77,12 @@ M0.2에서는 시스템 기본 입력이 Scarlett일 때 입력 노드를 Apple 
 
 마이크 권한은 실제 입력 사용 시 요청한다. 입력 채널 매핑(예: Scarlett의 악기 채널→stereo 출력)을 장치별로 검증한다. 모니터링은 기본 꺼짐이며 하드웨어 direct monitor와 앱 monitor를 동시에 켜서 이중 음성이 생기지 않도록 안내한다. 분리와 재생 동시 실행 여부는 부하 검증 전까지 보장하지 않는다.
 
-## 장치와 OBS
+## 오디오 장치
 
-기존 제안 순서는 Scarlett Solo 4세대 Loopback 또는 macOS 오디오 캡처, 이후 BlackHole·다중 출력 장치 검토다. 사용자 장치는 Scarlett Solo 4세대이며 Loopback을 통한 OBS 전달은 미검증이다. macOS/OBS 버전별 캡처 가능 범위도 검증 대상이다.
 
-Core Audio 장치 식별과 AVAudioEngine의 입출력 장치 적용 API, 서로 다른 장치의 clock/sample rate, 장치 변경 시 엔진 재구성을 PoC로 확인한다. 서로 다른 입출력을 임의로 선택해도 자동으로 동작한다고 가정하지 않는다. Aggregate/Multi-Output 또는 별도 Audio Unit 경로가 필요하면 검증 결과를 기록한다.
+Core Audio 장치 식별과 AVAudioEngine의 입출력 장치 적용 API, 서로 다른 장치의 clock/sample rate, 장치 변경 시 엔진 재구성을 PoC로 확인한다. 서로 다른 입출력을 임의로 선택해도 자동으로 동작한다고 가정하지 않는다.
 
-OBS 테스트는 헤드폰 모니터링, 반주+악기 수신, 중복 경로 없음, 피드백 없음, 장치 재연결 복구를 포함한다. BlackHole은 검증된 경로에서 필요할 때만 사용하며 MVP 필수 설치로 단정하지 않는다.
+장치 테스트는 헤드폰 모니터링, 반주와 악기 동시 청취, 중복 경로 없음, 피드백 없음, 장치 재연결 복구를 포함한다.
 
 ## 저장 형식 — 보완안
 
