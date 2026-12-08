@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.stemplay.player</string>
+<key>CFBundleName</key><string>StemPlay</string>
+<key>NSMicrophoneUsageDescription</key><string>Scarlett에 연결한 악기를 반주와 함께 들으려면 오디오 입력 접근이 필요합니다.</string>
+</dict></plist>

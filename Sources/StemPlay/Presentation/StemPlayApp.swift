@@ -7,7 +7,7 @@ struct StemPlayApp: App {
     init() { NSApplication.shared.setActivationPolicy(.regular) }
     var body: some Scene {
         Window("StemPlay", id: "player") { PlayerView() }
-            .defaultSize(width: 720, height: 510)
+            .defaultSize(width: 720, height: 620)
             .windowResizability(.contentMinSize)
     }
 }
@@ -23,6 +23,14 @@ private struct PlayerView: View {
     @State private var generation = UUID()
     @State private var message = ""
     @State private var output = "재생 시 확인"
+
+    @State private var inputDevice = InputDevice.current()
+    @State private var inputChannel = 1
+    @State private var inputGain: Float = 0.5
+    @State private var monitoring = false
+    @State private var inputDB: Float?
+    @State private var monitorDB: Float?
+    @State private var monitorTask: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -87,6 +95,30 @@ private struct PlayerView: View {
                     }.frame(minHeight: 28)
                 }
             }
+            Divider()
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("악기 입력").font(.headline)
+                    Text(inputDevice?.name ?? "입력 장치 없음").foregroundStyle(.secondary)
+                }
+                Spacer()
+                Picker("채널", selection: $inputChannel) {
+                    Text("Input 1").tag(1)
+                    Text("Input 2").tag(2)
+                }.fixedSize().onChange(of: inputChannel) { updateInput() }
+                Button(monitoring ? "● Monitor ON" : "Monitor OFF") {
+                    if monitoring { endMonitor() } else { startMonitor() }
+                }.disabled(monitorTask != nil)
+            }
+            if monitoring {
+                Text("입력 " + meterText(inputDB) + "   ·   모니터 출력 " + meterText(monitorDB))
+                    .font(.caption).monospacedDigit()
+            }
+            HStack {
+                Text("입력 Gain")
+                Slider(value: $inputGain, in: 0...1).onChange(of: inputGain) { updateInput() }
+                Text(inputGain.formatted(.percent.precision(.fractionLength(0)))).monospacedDigit()
+            }
             Spacer(minLength: 0)
             Divider()
             Label("출력 장치 · " + output, systemImage: "speaker.wave.2")
@@ -96,7 +128,7 @@ private struct PlayerView: View {
             if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
         }
         .padding(24)
-        .frame(minWidth: 540, minHeight: 490)
+        .frame(minWidth: 540, minHeight: 600)
         .background(Color(red: 0.15, green: 0.15, blue: 0.17))
         .preferredColorScheme(.dark)
         .onAppear {
@@ -106,12 +138,77 @@ private struct PlayerView: View {
                 if url.hasDirectoryPath { loadFolder(url) } else { importSong(url) }
             }
         }
-        .onDisappear { separator.cancel(); stop() }
+        .onReceive(Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()) { _ in
+            if monitoring {
+                inputDB = mixer.monitor?.inputLevel(channel: inputChannel)
+                monitorDB = mixer.monitor?.outputLevel()
+            }
+        }
+        .onDisappear { separator.cancel(); endMonitor(); stop() }
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+            let current = InputDevice.current()
+            if current != inputDevice {
+                endMonitor()
+                inputDevice = current
+                message = "입력 장치가 변경되었습니다. 모니터 설정을 확인하세요."
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .AVAudioEngineConfigurationChange, object: mixer.engine).receive(on: RunLoop.main)) { _ in
+            // An input graph activation can deliver a queued notification after start succeeds.
+            if monitoring, mixer.engine.isRunning, InputDevice.current() == inputDevice,
+               mixer.outputName == output { return }
             stop()
+            endMonitor()
             output = "재생 시 확인"
             message = "출력 구성이 변경되었습니다. 장치를 확인하고 다시 재생하세요."
         }
+    }
+
+    private func startMonitor() {
+        inputDevice = InputDevice.current()
+        guard inputDevice?.name.localizedCaseInsensitiveContains("Scarlett") == true else {
+            message = "시스템 설정 → 사운드 → 입력에서 Scarlett을 선택하세요."
+            return
+        }
+        monitorTask = Task { @MainActor in
+            defer { monitorTask = nil }
+            let allowed = await AVCaptureDevice.requestAccess(for: .audio)
+            guard !Task.isCancelled else { return }
+            guard allowed else {
+                message = "시스템 설정 → 개인정보 보호 및 보안 → 마이크에서 입력 권한을 허용하세요."
+                return
+            }
+            do {
+                let unit = try await InstrumentMonitor.makeUnit()
+                try Task.checkCancellation()
+                try mixer.enableMonitor(unit: unit, channel: inputChannel, gain: inputGain)
+                monitoring = true
+                output = mixer.outputName ?? "장치 이름 확인 불가"
+                message = ""
+            } catch is CancellationError {
+                return
+            } catch { message = error.localizedDescription }
+        }
+    }
+
+    private func meterText(_ value: Float?) -> String {
+        guard let value else { return "확인 중" }
+        return value <= -100 ? "신호 없음" : String(Int(value.rounded())) + " dBFS"
+    }
+
+    private func updateInput() {
+        guard monitoring else { return }
+        do { try mixer.monitor?.route(channel: inputChannel, gain: inputGain) }
+        catch { endMonitor(); message = error.localizedDescription }
+    }
+
+    private func endMonitor() {
+        monitorTask?.cancel()
+        mixer.disableMonitor()
+        monitoring = false
+        inputDB = nil
+        monitorDB = nil
+        if !playing { mixer.stop() }
     }
 
     private func choose(folder: Bool) {
