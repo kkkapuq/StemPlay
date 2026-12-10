@@ -2,7 +2,7 @@ import AVFoundation
 
 @main
 enum StemMixerTests {
-    static func main() async throws {
+    @MainActor static func main() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -21,6 +21,19 @@ enum StemMixerTests {
             let file = try AVAudioFile(forWriting: folder.appendingPathComponent(stem.rawValue + ".wav"), settings: settings)
             try file.write(from: buffer)
         }
+        let session = PlayerSession()
+        precondition(!session.monitoring && !session.playing)
+        session.loadFolder(folder)
+        precondition(session.directory == folder && session.message.isEmpty)
+        session.setMuted(true, for: .bass)
+        session.setVolume(0.4, for: .bass)
+        precondition(session.mix.muted == [.bass] && session.mix.volume(for: .piano) == 1)
+        session.setMuted(false, for: .bass)
+        precondition(session.mix.muted.isEmpty && session.mix.volume(for: .bass) == 0.4)
+        session.loadFolder(folder.appendingPathComponent("missing"))
+        precondition(session.directory == folder && !session.message.isEmpty)
+        print("PASS: session defaults, volume across mute and failed folder recovery")
+
         let mixer = StemMixer()
         try mixer.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1024)
         try mixer.load(folder)

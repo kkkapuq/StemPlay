@@ -2,15 +2,6 @@ import AVFoundation
 import CoreAudio
 import AudioToolbox
 
-enum Stem: String, CaseIterable {
-    case vocals, drums, bass, guitar, piano, other
-}
-
-struct PlaybackError: LocalizedError {
-    let message: String
-    var errorDescription: String? { message }
-}
-
 final class StemMixer {
     let engine = AVAudioEngine()
     private var nodes: [Stem: AVAudioPlayerNode] = [:]
@@ -30,17 +21,7 @@ final class StemMixer {
     }
 
     func load(_ directory: URL) throws {
-        var loaded: [Stem: AVAudioFile] = [:]
-        for stem in Stem.allCases {
-            let url = directory.appendingPathComponent(stem.rawValue + ".wav")
-            let file: AVAudioFile
-            do { file = try AVAudioFile(forReading: url) }
-            catch { throw PlaybackError(message: "\(url.lastPathComponent) 파일을 열 수 없습니다.") }
-            guard file.length > 0, [1, 2].contains(file.processingFormat.channelCount),
-                  loaded.values.first.map({ $0.length == file.length && $0.processingFormat.sampleRate == file.processingFormat.sampleRate }) ?? true
-            else { throw PlaybackError(message: "스템은 길이와 샘플레이트가 같은 모노 또는 스테레오 WAV여야 합니다.") }
-            loaded[stem] = file
-        }
+        let loaded = try StemFiles.open(directory)
         stop()
         files = loaded
         for (stem, file) in files {
