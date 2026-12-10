@@ -35,18 +35,49 @@ final class StemMixer {
         nodes[stem]?.volume = muted ? 0 : value * backingGain
     }
 
-    func play(completion: @escaping () -> Void) throws {
+    var length: Int64 { files[.vocals]?.length ?? 0 }
+    var sampleRate: Double { files[.vocals]?.processingFormat.sampleRate ?? 0 }
+    private var segmentStart: Int64 = 0
+    private var manualStart: Int64 = 0
+
+    var currentFrame: Int64 {
+        // Node time starts over for every segment, even when the reference stem is muted.
+        let elapsed: Int64
+        if engine.isInManualRenderingMode {
+            let frames = engine.manualRenderingSampleTime - manualStart
+            elapsed = Int64((Double(frames) * sampleRate / engine.manualRenderingFormat.sampleRate).rounded())
+        } else if let node = nodes[.vocals], let time = node.lastRenderTime,
+                  let player = node.playerTime(forNodeTime: time) {
+            elapsed = player.sampleTime
+        } else {
+            return segmentStart
+        }
+        return min(length, segmentStart + max(0, elapsed))
+    }
+
+    func play(from frame: Int64 = 0, completion: @escaping () -> Void) throws {
         guard files.count == Stem.allCases.count else { throw PlaybackError(message: "스템 폴더를 선택하세요.") }
-        stop()
+        guard frame >= 0, frame < length else { throw PlaybackError(message: "재생 위치를 확인하세요.") }
+        nodes.values.forEach { $0.stop() }
+        segmentStart = frame
         if !engine.isRunning { try engine.start() }
+        if route != nil && !routeMatches { throw PlaybackError(message: "출력 장치를 다시 선택하세요.") }
         for (stem, file) in files {
-            nodes[stem]!.scheduleFile(file, at: nil, completionCallbackType: .dataPlayedBack) { _ in
-                if stem == .vocals { completion() }
+            var offset = frame
+            while offset < length {
+                let count = AVAudioFrameCount(min(length - offset, Int64(UInt32.max)))
+                let last = offset + Int64(count) == length
+                nodes[stem]!.scheduleSegment(file, startingFrame: offset, frameCount: count,
+                                             at: nil, completionCallbackType: engine.isInManualRenderingMode ? .dataRendered : .dataPlayedBack) { _ in
+                    if last && stem == .vocals { completion() }
+                }
+                offset += Int64(count)
             }
         }
         let start: AVAudioTime
         if engine.isInManualRenderingMode {
-            start = AVAudioTime(sampleTime: engine.manualRenderingSampleTime, atRate: engine.manualRenderingFormat.sampleRate)
+            manualStart = engine.manualRenderingSampleTime
+            start = AVAudioTime(sampleTime: manualStart, atRate: engine.manualRenderingFormat.sampleRate)
         } else {
             start = AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.15))
         }
@@ -59,25 +90,27 @@ final class StemMixer {
     }
 
     func enableMonitor(unit: AVAudioUnit, channel: Int, gain: Float) throws {
-        guard InputDevice.current()?.name.localizedCaseInsensitiveContains("Scarlett") == true else {
-            throw PlaybackError(message: "시스템 설정 → 사운드 → 입력에서 Scarlett을 선택하세요.")
+        guard let route, let source = route.input, routeMatches,
+              channel > 0, channel <= source.inputs else {
+            throw PlaybackError(message: "입력 장치와 채널을 확인하세요.")
         }
         let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount >= channel,
+        let format = input.inputFormat(forBus: 0)
+        guard format.sampleRate > 0, Int(format.channelCount) == route.inputOffset + source.inputs,
               let stereo = AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 2)
-        else { throw PlaybackError(message: "선택한 Scarlett 입력 채널을 열 수 없습니다.") }
-        let route = InstrumentMonitor(unit: unit, channels: Int(format.channelCount))
+        else { throw PlaybackError(message: "선택한 입력 채널을 열 수 없습니다.") }
+        let matrix = InstrumentMonitor(unit: unit, channels: Int(format.channelCount), offset: route.inputOffset)
         engine.attach(unit)
         engine.connect(input, to: unit, format: format)
         engine.connect(unit, to: engine.mainMixerNode, format: stereo)
-        monitor = route
+        monitor = matrix
         do {
-            route.enableMeter()
+            matrix.enableMeter()
             engine.prepare()
-            try route.route(channel: channel, gain: 0)
+            try matrix.route(channel: channel, gain: 0)
             if !engine.isRunning { try engine.start() }
-            try route.route(channel: channel, gain: gain)
+            guard routeMatches else { throw PlaybackError(message: "오디오 장치가 변경되었습니다.") }
+            try matrix.route(channel: channel, gain: gain)
         } catch {
             disableMonitor()
             throw error
@@ -91,15 +124,31 @@ final class StemMixer {
         self.monitor = nil
     }
 
-    var outputName: String? {
-        guard let unit = engine.outputNode.audioUnit else { return nil }
-        var device = AudioDeviceID()
-        var size = UInt32(MemoryLayout.size(ofValue: device))
-        guard AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, &size) == noErr else { return nil }
-        var address = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyName, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var name: Unmanaged<CFString>?
-        size = UInt32(MemoryLayout.size(ofValue: name))
-        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &name) == noErr else { return nil }
-        return name?.takeRetainedValue() as String?
+    private(set) var route: AudioRoute?
+
+    var routeMatches: Bool {
+        guard let route else { return false }
+        return engine.outputNode.auAudioUnit.deviceID == route.id && route.valid
+    }
+
+    func configure(output: AudioDevice, input: AudioDevice? = nil) throws {
+        guard !engine.isInManualRenderingMode else { return }
+        if route?.output == output, route?.input == input, routeMatches { return }
+        guard !engine.isRunning else { throw PlaybackError(message: "재생을 정지하고 장치를 변경하세요.") }
+        if input != nil { _ = engine.inputNode }
+        let next = try AudioRoute(output: output, input: input)
+        let unit = engine.outputNode.auAudioUnit
+        guard next.valid else { throw PlaybackError(message: "입출력 구성을 확인할 수 없습니다. 같은 장치를 선택하세요.") }
+        if unit.deviceID != next.id { try unit.setDeviceID(next.id) }
+        route = next
+        guard routeMatches else { throw PlaybackError(message: "선택한 장치를 연결할 수 없습니다.") }
+    }
+
+    func releaseRoute() {
+        guard !engine.isRunning else { return }
+        if let route, route.id != route.output.id {
+            try? engine.outputNode.auAudioUnit.setDeviceID(route.output.id)
+        }
+        route = nil
     }
 }

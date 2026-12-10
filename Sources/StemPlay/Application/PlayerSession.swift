@@ -13,11 +13,26 @@ final class PlayerSession {
     private(set) var directory: URL?
     private(set) var mix = MixerState()
     private(set) var playing = false
+    private(set) var position: Int64 = 0
+    private(set) var length: Int64 = 0
+    private(set) var sampleRate: Double = 0
+    var paused: Bool { !playing && position > 0 && position < length }
     private var generation = UUID()
+    private(set) var preparingOutput = false
     private(set) var message = ""
-    private(set) var output = "재생 시 확인"
+    private(set) var devices = AudioDevice.devices()
+    private(set) var inputUID: String?
+    private(set) var outputUID: String?
+    var inputDevice: AudioDevice? { selected(input: true) }
+    var outputDevice: AudioDevice? { selected(input: false) }
+    private var defaultInput = AudioDevice.defaultUID(input: true)
+    private var defaultOutput = AudioDevice.defaultUID(input: false)
 
-    private(set) var inputDevice = InputDevice.current()
+    private func selected(input: Bool) -> AudioDevice? {
+        let uid = input ? (inputUID ?? defaultInput) : (outputUID ?? defaultOutput)
+        return devices.first { $0.uid == uid && (input ? $0.inputs : $0.outputs) > 0 }
+    }
+
     var inputChannel = 1
     var inputGain: Float = 0.5
     private(set) var monitoring = false
@@ -40,8 +55,13 @@ final class PlayerSession {
         applyMix(for: stem)
     }
 
+    func setSolo(_ enabled: Bool, for stem: Stem) {
+        mix.setSolo(enabled, for: stem)
+        for track in Stem.allCases { applyMix(for: track) }
+    }
+
     private func applyMix(for stem: Stem) {
-        mixer.setVolume(mix.volume(for: stem), for: stem, muted: mix.muted.contains(stem))
+        mixer.setVolume(mix.volume(for: stem), for: stem, muted: !mix.isAudible(stem))
     }
 
     func refreshLevels() {
@@ -51,29 +71,48 @@ final class PlayerSession {
         }
     }
 
+    func selectDevice(_ uid: String?, input: Bool) {
+        resetRoute()
+        if input { inputUID = uid; inputChannel = 1 }
+        else { outputUID = uid }
+        message = ""
+    }
+
+    private func resetRoute() {
+        if playing { pause() }
+        generation = UUID()
+        preparingOutput = false
+        endMonitor()
+    }
+
     func refreshDevice() {
-        let current = InputDevice.current()
-        if current != inputDevice {
-            endMonitor()
-            inputDevice = current
-            message = "입력 장치가 변경되었습니다. 모니터 설정을 확인하세요."
-        }
+        updateDevices(AudioDevice.devices(), input: AudioDevice.defaultUID(input: true),
+                      output: AudioDevice.defaultUID(input: false))
+    }
+
+    func updateDevices(_ list: [AudioDevice], input: String?, output: String?) {
+        let oldInput = inputDevice
+        let oldOutput = outputDevice
+        if devices != list { devices = list }
+        if defaultInput != input { defaultInput = input }
+        if defaultOutput != output { defaultOutput = output }
+        guard oldInput != inputDevice || oldOutput != outputDevice else { return }
+        resetRoute()
+        if inputChannel > (inputDevice?.inputs ?? 0) { inputChannel = 1 }
+        message = "오디오 장치가 변경되었습니다. 장치를 확인하고 다시 시작하세요."
     }
 
     func configurationChanged() {
-        // An input graph activation can deliver a queued notification after start succeeds.
-        if monitoring, mixer.engine.isRunning, InputDevice.current() == inputDevice,
-           mixer.outputName == output { return }
-        stop()
-        endMonitor()
-        output = "재생 시 확인"
-        message = "출력 구성이 변경되었습니다. 장치를 확인하고 다시 재생하세요."
+        refreshDevice()
+        guard !preparingOutput, playing || monitoring else { return }
+        if mixer.engine.isRunning && mixer.routeMatches { return }
+        resetRoute()
+        message = "오디오 구성이 변경되었습니다. 장치를 확인하고 다시 시작하세요."
     }
 
     func startMonitor() {
-        inputDevice = InputDevice.current()
-        guard inputDevice?.name.localizedCaseInsensitiveContains("Scarlett") == true else {
-            message = "시스템 설정 → 사운드 → 입력에서 Scarlett을 선택하세요."
+        guard !preparingOutput, !monitorPending, !monitoring, let input = inputDevice, let output = outputDevice else {
+            message = "입력 및 출력 장치를 확인하세요."
             return
         }
         monitorTask = Task { @MainActor in
@@ -87,13 +126,18 @@ final class PlayerSession {
             do {
                 let unit = try await InstrumentMonitor.makeUnit()
                 try Task.checkCancellation()
+                guard inputDevice == input, outputDevice == output else { return }
+                let resume = playing
+                if resume { pause() }
+                defer { if resume && monitoring { play() } }
+                try mixer.configure(output: output, input: input)
+                try await Task.sleep(for: .milliseconds(150))
                 try mixer.enableMonitor(unit: unit, channel: inputChannel, gain: inputGain)
                 monitoring = true
-                output = mixer.outputName ?? "장치 이름 확인 불가"
                 message = ""
             } catch is CancellationError {
                 return
-            } catch { message = error.localizedDescription }
+            } catch { resetRoute(); message = error.localizedDescription }
         }
     }
 
@@ -105,11 +149,17 @@ final class PlayerSession {
 
     func endMonitor() {
         monitorTask?.cancel()
+        let resume = monitoring && playing && mixer.route?.input != mixer.route?.output
+        if resume { pause() }
         mixer.disableMonitor()
         monitoring = false
         inputDB = nil
         monitorDB = nil
-        if !playing { mixer.stop() }
+        if !playing {
+            mixer.stop()
+            mixer.releaseRoute()
+        }
+        if resume { play() }
     }
 
     func importSong(_ url: URL) {
@@ -131,33 +181,79 @@ final class PlayerSession {
         stop()
         do {
             try mixer.load(url)
+            length = mixer.length
+            sampleRate = mixer.sampleRate
             directory = url
             title = name ?? url.lastPathComponent
             message = ""
         } catch { message = error.localizedDescription }
     }
 
-    func stop() {
+    func refreshPosition() {
+        if playing && !preparingOutput { position = max(position, mixer.currentFrame) }
+    }
+
+    func pause() {
+        guard playing else { return }
+        refreshPosition()
+        halt(at: position)
+    }
+
+    func seek(to frame: Int64) {
+        guard length > 0, separator.song == nil else { return }
+        position = min(length, max(0, frame))
+        if position == length { halt(at: length) }
+        else if playing && !preparingOutput { play() }
+    }
+
+    func stop() { halt(at: 0) }
+
+    private func halt(at frame: Int64) {
+        preparingOutput = false
+        position = frame
         generation = UUID()
         mixer.stop()
         playing = false
     }
 
     func play() {
+        guard length > 0, separator.song == nil, !monitorPending || monitoring || playing else { return }
+        if position == length { position = 0 }
         let id = UUID()
         generation = id
         do {
-            try mixer.play { [weak self] in
-                DispatchQueue.main.async { [weak self] in
-                    if self?.generation == id { self?.stop() }
+            if !mixer.engine.isInManualRenderingMode && !monitoring && !playing {
+                guard let outputDevice else { throw PlaybackError(message: "출력 장치를 선택하세요.") }
+                let switching = mixer.engine.outputNode.auAudioUnit.deviceID != outputDevice.id
+                try mixer.configure(output: outputDevice)
+                if switching {
+                    // HAL can stop the engine asynchronously after setDeviceID returns.
+                    preparingOutput = true
+                    playing = true
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .milliseconds(150))
+                        guard let self, self.generation == id else { return }
+                        self.preparingOutput = false
+                        self.playing = false
+                        guard self.mixer.routeMatches else {
+                            self.message = "출력 장치 연결을 확인하세요."
+                            return
+                        }
+                        self.play()
+                    }
+                    return
                 }
             }
-            output = mixer.outputName ?? "장치 이름 확인 불가"
+            try mixer.play(from: position) { [weak self] in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.generation == id else { return }
+                    self.halt(at: self.length)
+                }
+            }
             playing = true
             message = ""
         } catch {
             stop()
-            output = "확인 필요"
             message = error.localizedDescription
         }
     }

@@ -6,7 +6,7 @@ struct StemPlayApp: App {
     init() { NSApplication.shared.setActivationPolicy(.regular) }
     var body: some Scene {
         Window("StemPlay", id: "player") { PlayerView() }
-            .defaultSize(width: 720, height: 620)
+            .defaultSize(width: 720, height: 670)
             .windowResizability(.contentMinSize)
     }
 }
@@ -24,7 +24,7 @@ private struct PlayerView: View {
                     Text(session.separator.song?.lastPathComponent ?? session.title)
                         .font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
                     Text(session.separator.song != nil ? (session.separator.cancelling ? "취소 중…" : "6트랙으로 분리 중…") : session.directory == nil ? "원곡을 열어 연습을 시작하세요" :
-                            (session.playing ? "6 stems · 재생 중" : "6 stems · 재생 준비"))
+                            (session.playing ? "6 stems · 재생 중" : session.paused ? "6 stems · 일시정지" : "6 stems · 재생 준비"))
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -40,17 +40,7 @@ private struct PlayerView: View {
                     } primaryAction: { choose(folder: false) }
                 }
             }
-            Button {
-                if session.playing { session.stop() } else { session.play() }
-            } label: {
-                Image(systemName: session.playing ? "stop.circle.fill" : "play.circle.fill")
-                    .font(.system(size: 36))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(session.playing ? "정지" : "처음부터 재생")
-            .help(session.playing ? "정지" : "처음부터 재생")
-            .disabled(session.directory == nil || session.separator.song != nil)
-            .frame(maxWidth: .infinity)
+            PlaybackControls(session: session)
             Divider()
             Text("Stem Mixer").font(.title2.weight(.bold))
             VStack(spacing: 8) {
@@ -72,6 +62,13 @@ private struct PlayerView: View {
                         .accessibilityLabel(stem.rawValue + " 음소거")
                         .help(stem.rawValue.capitalized + " 음소거")
                         .frame(width: 40)
+                        Toggle("S", isOn: Binding(get: { session.mix.soloed.contains(stem) }, set: { enabled in
+                            session.setSolo(enabled, for: stem)
+                        }))
+                        .toggleStyle(.button).tint(stem.trackColor)
+                        .accessibilityLabel(stem.rawValue + " 솔로")
+                        .help(stem.rawValue.capitalized + " 솔로 · 여러 트랙 선택 가능, 음소거 우선")
+                        .frame(width: 40)
                     }.frame(minHeight: 28)
                 }
             }
@@ -79,16 +76,19 @@ private struct PlayerView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("악기 입력").font(.headline)
-                    Text(session.inputDevice?.name ?? "입력 장치 없음").foregroundStyle(.secondary)
+                    devicePicker(input: true)
                 }
                 Spacer()
                 Picker("채널", selection: $session.inputChannel) {
-                    Text("Input 1").tag(1)
-                    Text("Input 2").tag(2)
-                }.fixedSize().onChange(of: session.inputChannel) { session.updateInput() }
+                    if let device = session.inputDevice {
+                        ForEach(1...device.inputs, id: \.self) { index in
+                            Text("Input " + String(index)).tag(index)
+                        }
+                    } else { Text("없음").tag(1) }
+                }.fixedSize().disabled(session.inputDevice == nil).onChange(of: session.inputChannel) { session.updateInput() }
                 Button(session.monitoring ? "● Monitor ON" : "Monitor OFF") {
                     if session.monitoring { session.endMonitor() } else { session.startMonitor() }
-                }.disabled(session.monitorPending)
+                }.disabled(session.preparingOutput || session.monitorPending || session.inputDevice == nil || session.outputDevice == nil)
             }
             if session.monitoring {
                 Text("입력 " + meterText(session.inputDB) + "   ·   모니터 출력 " + meterText(session.monitorDB))
@@ -101,7 +101,10 @@ private struct PlayerView: View {
             }
             Spacer(minLength: 0)
             Divider()
-            Label("출력 장치 · " + session.output, systemImage: "speaker.wave.2")
+            HStack {
+                Label("출력 장치", systemImage: "speaker.wave.2")
+                devicePicker(input: false)
+            }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
                 .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
@@ -128,6 +131,22 @@ private struct PlayerView: View {
         .onReceive(session.configurationChanges.receive(on: RunLoop.main)) { _ in
             session.configurationChanged()
         }
+    }
+
+    private func devicePicker(input: Bool) -> some View {
+        let uid = input ? session.inputUID : session.outputUID
+        let selected = input ? session.inputDevice : session.outputDevice
+        return Picker(input ? "입력 장치" : "출력 장치", selection: Binding(
+            get: { uid }, set: { session.selectDevice($0, input: input) }
+        )) {
+            Text(uid == nil ? "시스템 기본 · " + (selected?.name ?? "없음") : "시스템 기본")
+                .tag(String?.none)
+            if let uid, selected == nil { Text("연결 해제됨").tag(Optional(uid)) }
+            ForEach(session.devices.filter { (input ? $0.inputs : $0.outputs) > 0 }) { device in
+                Text(device.name).tag(Optional(device.uid))
+            }
+        }
+        .labelsHidden().lineLimit(1)
     }
 
     private func meterText(_ value: Float?) -> String {
