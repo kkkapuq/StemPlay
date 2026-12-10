@@ -21,6 +21,7 @@ enum StemMixerTests {
             let file = try AVAudioFile(forWriting: folder.appendingPathComponent(stem.rawValue + ".wav"), settings: settings)
             try file.write(from: buffer)
         }
+        checkDevices()
         let session = PlayerSession()
         precondition(!session.monitoring && !session.playing)
         session.loadFolder(folder)
@@ -64,8 +65,144 @@ enum StemMixerTests {
         try check([0.125, 0.0625, 0.125, 0, 0.03125, 0.125])
         mixer.setVolume(0.5, for: .guitar, muted: false)
         try check([0.125, 0.0625, 0.125, 0.0625, 0.03125, 0.125])
+        let solo = PlayerSession(mixer: mixer)
+        solo.loadFolder(folder)
+        solo.setSolo(true, for: .bass)
+        solo.play()
+        try check([0, 0, 0.125, 0, 0, 0])
+        solo.setVolume(0.5, for: .drums)
+        solo.setSolo(true, for: .guitar)
+        try check([0, 0, 0.125, 0.125, 0, 0])
+        solo.setMuted(true, for: .bass)
+        try check([0, 0, 0, 0.125, 0, 0])
+        solo.setSolo(false, for: .guitar)
+        solo.seek(to: 0)
+        try check([0, 0, 0, 0, 0, 0])
+        solo.setSolo(false, for: .bass)
+        try check([0.125, 0.0625, 0, 0.125, 0.125, 0.125])
+        solo.stop()
+        print("PASS: single and multiple Solo, mute priority, seek and mix restoration")
+        try await checkTransport(folder, format)
         try await checkInputRouting()
+        if CommandLine.arguments.contains("--long") { try await checkLongPlayback(folder) }
         print("PASS: six aligned stems, independent track gains and mutes")
+    }
+
+    @MainActor static func checkDevices() {
+        let session = PlayerSession()
+        let first = AudioDevice(id: 20, uid: "usb", name: "USB", inputs: 4, outputs: 2)
+        let second = AudioDevice(id: 21, uid: "other", name: "USB", inputs: 1, outputs: 2)
+        session.updateDevices([first, second], input: second.uid, output: first.uid)
+        precondition(session.inputDevice == second && session.outputDevice == first)
+        session.selectDevice(first.uid, input: true)
+        session.inputChannel = 4
+        session.selectDevice(first.uid, input: false)
+        session.updateDevices([second], input: second.uid, output: second.uid)
+        precondition(session.inputDevice == nil && session.outputDevice == nil)
+        precondition(!session.monitoring && session.inputChannel == 1)
+        let back = AudioDevice(id: 22, uid: "usb", name: "USB", inputs: 2, outputs: 2)
+        session.updateDevices([second, back], input: second.uid, output: second.uid)
+        precondition(session.inputDevice == back && session.outputDevice == back && !session.monitoring)
+        session.selectDevice(nil, input: true)
+        precondition(session.inputDevice == second)
+        print("PASS: default, explicit UID, disconnect, reconnect and channel reset")
+    }
+
+    @MainActor static func checkTransport(_ folder: URL, _ format: AVAudioFormat) async throws {
+        let mixer = StemMixer()
+        try mixer.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512)
+        let session = PlayerSession(mixer: mixer)
+        session.loadFolder(folder)
+        precondition(session.length == 8192 && session.sampleRate == 48000)
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512)!
+        func render(_ start: Int64) throws {
+            let status = try mixer.engine.renderOffline(512, to: buffer)
+            precondition(status == .success)
+            for i in 0..<512 {
+                let phase = (Int(start) + i) % 256
+                let expected: Float = phase <= 80 && phase % 16 == 0 ? 0.125 : 0
+                precondition(abs(buffer.floatChannelData![0][i] - expected) < 0.0001,
+                             "Misaligned at start \(start), frame \(i)")
+            }
+            session.refreshPosition()
+            precondition(session.position == start + 512)
+        }
+        session.seek(to: 37)
+        precondition(!session.playing)
+        session.play()
+        try render(37)
+        session.pause()
+        precondition(session.paused && session.position == 549)
+        session.play()
+        try render(549)
+        for i in 1...20 {
+            let target = Int64(i * 1937 % 7000)
+            session.seek(to: target)
+            await Task.yield()
+            precondition(session.playing)
+            try render(target)
+        }
+        session.seek(to: session.length)
+        precondition(!session.playing && session.position == session.length)
+        session.play()
+        try render(0)
+        session.stop()
+        precondition(!session.playing && session.position == 0)
+        print("PASS: pause, resume, 20 aligned seeks, end, replay and stop")
+    }
+
+    @MainActor static func checkLongPlayback(_ folder: URL) async throws {
+        let long = folder.appendingPathComponent("long")
+        try FileManager.default.createDirectory(at: long, withIntermediateDirectories: true)
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+        let signal = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48000)!
+        signal.frameLength = 48000
+        for side in 0..<2 {
+            let samples = signal.floatChannelData![side]
+            samples.update(repeating: 0, count: 48000)
+            for index in stride(from: 0, to: 48000, by: 1000) { samples[index] = 0.25 }
+        }
+        let first = long.appendingPathComponent("vocals.wav")
+        do {
+            var settings = format.settings
+            settings[AVLinearPCMIsNonInterleaved] = false
+            let file = try AVAudioFile(forWriting: first, settings: settings)
+            for _ in 0..<600 { try file.write(from: signal) }
+        }
+        for stem in Stem.allCases where stem != .vocals {
+            try FileManager.default.linkItem(at: first, to: long.appendingPathComponent(stem.rawValue + ".wav"))
+        }
+        let mixer = StemMixer()
+        try mixer.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 4096)
+        let session = PlayerSession(mixer: mixer)
+        session.loadFolder(long)
+        precondition(session.length == 28800000)
+        session.play()
+        let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096)!
+        func verify(_ start: Int, _ count: Int) throws {
+            let status = try mixer.engine.renderOffline(AVAudioFrameCount(count), to: output)
+            precondition(status == .success)
+            let samples = output.floatChannelData![0]
+            for i in 0..<count {
+                let expected: Float = (start + i) % 1000 == 0 ? 0.375 : 0
+                precondition(abs(samples[i] - expected) < 0.0001, "Long render drift at \(start + i)")
+            }
+        }
+        for i in 1...20 {
+            let target = i * 7123457 % 28000000
+            session.seek(to: Int64(target))
+            try verify(target, 4096)
+        }
+        session.seek(to: 0)
+        for start in stride(from: 0, to: 28800000, by: 4096) {
+            try verify(start, min(4096, 28800000 - start))
+        }
+        for _ in 0..<10 where session.playing {
+            _ = try mixer.engine.renderOffline(512, to: output)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        precondition(!session.playing && session.position == session.length, "Natural end did not stop")
+        print("PASS: 10 minutes, 20 seeks, six identical signals, exact impulse alignment and natural end")
     }
 
     static func checkInputRouting() async throws {
@@ -82,10 +219,10 @@ enum StemMixerTests {
         engine.connect(matrix, to: engine.mainMixerNode, format: stereo)
         engine.connect(backing, to: engine.mainMixerNode, format: stereo)
         func schedule(_ player: AVAudioPlayerNode, _ format: AVAudioFormat, _ values: [Float]) {
-            let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096)!
+            let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192)!
             b.frameLength = b.frameCapacity
             for (channel, value) in values.enumerated() {
-                b.floatChannelData![channel].update(repeating: value, count: 4096)
+                b.floatChannelData![channel].update(repeating: value, count: 8192)
             }
             player.scheduleBuffer(b)
         }
@@ -114,6 +251,13 @@ enum StemMixerTests {
                 precondition(abs(value - expected - Float(side + 1) * 0.01) < 0.0001, "unexpected monitor mix: \(value)")
             }
         }
+        let shifted = InstrumentMonitor(unit: matrix, channels: 4, offset: 2)
+        try shifted.route(channel: 1, gain: 0.5)
+        for _ in 0..<4 {
+            let status = try engine.renderOffline(512, to: output)
+            precondition(status == .success)
+        }
+        precondition(abs(output.floatChannelData![0][511] - 0.16) < 0.0001, "shifted mix: \(output.floatChannelData![0][511])")
         print("PASS: four-channel input selection, stereo monitor gain and independent backing")
     }
 }
