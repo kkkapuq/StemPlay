@@ -1,10 +1,11 @@
 import Foundation
+import Observation
 
 /// Runs the local M0.3 worker. All process ownership and completion delivery stay on the main actor.
-@MainActor
-final class SongSeparator: ObservableObject {
-    @Published private(set) var song: URL?
-    @Published private(set) var cancelling = false
+@MainActor @Observable
+final class SongSeparator {
+    private(set) var song: URL?
+    private(set) var cancelling = false
     private var process: Process?
     private let root = Bundle.main.executableURL!.deletingLastPathComponent().deletingLastPathComponent()
 

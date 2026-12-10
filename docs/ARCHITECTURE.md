@@ -28,7 +28,7 @@ Domain은 프로젝트·스템·믹서 상태와 포트를 정의하고, Infrast
 | Infrastructure/Storage | WAV/JSON·검증·원자적 저장 | LocalProjectRepository.swift |
 | Resources / Tests | 리소스 및 검증 자산 | 구현 승인 후 생성 |
 
-현재 구현은 StemPlayApp.swift(가져오기·믹서 UI), SongSeparator.swift(로컬 분리 프로세스), Tools/M03/separate.py(추론·WAV 생성), StemMixer.swift(동기 재생)로 구성된다. 표의 저장·복원 서비스는 후속 구현 대상이다.
+현재 구조는 StemPlayApp.swift(화면·파일 선택), PlayerSession.swift(가져오기·재생·모니터 상태 조율), MixerState.swift(스템 역할·볼륨·Mute), StemFiles.swift(WAV 열기·검증), SongSeparator.swift(로컬 분리 프로세스), Tools/M03/separate.py(추론·WAV 생성), StemMixer.swift(동기 재생)로 구성된다. 표의 저장·복원 서비스는 후속 구현 대상이다.
 
 ## 분리와 재생의 경계
 
@@ -84,7 +84,11 @@ Core Audio 장치 식별과 AVAudioEngine의 입출력 장치 적용 API, 서로
 
 장치 테스트는 헤드폰 모니터링, 반주와 악기 동시 청취, 중복 경로 없음, 피드백 없음, 장치 재연결 복구를 포함한다.
 
+M1에서는 제조사명 검사 대신 Core Audio의 장치와 사용 가능한 채널을 조회한다. 입력 및 모니터 출력 레벨은 기존 매트릭스 미터에서 읽고 화면에서 표시한다. 장치 변경 후 모니터는 사용자가 다시 켠다.
+
 ## 저장 형식 — 보완안
+
+M1 자동 저장은 빌드 폴더와 분리된 로컬 저장소를 사용한다. 원곡 내용 해시와 모델 버전·분리 설정으로 기존 결과를 찾고 manifest 및 여섯 WAV가 유효할 때만 재사용한다. 파일명만 같은 곡은 구분한다. 실패·취소된 작업은 재사용 대상에서 제외한다. 현재는 매번 임시 작업 경로를 새로 만든다.
 
 프로젝트 디렉터리에 `project.json`, `stems/vocals.wav`, `stems/drums.wav`, `stems/bass.wav`, `stems/guitar.wav`, `stems/piano.wav`, `stems/other.wav`를 둔다. 원본 복사는 선택 정책으로 추후 확정하며 재생은 보관된 스템으로 독립 가능해야 한다.
 
@@ -98,7 +102,8 @@ manifest 필드: schemaVersion, projectID, name, source 표시 정보/해시, mo
 stateDiagram-v2
     [*] --> Empty
     Empty --> Preparing: import
-    Preparing --> Separating: validated
+    Preparing --> Ready: verified saved project
+    Preparing --> Separating: no reusable result
     Separating --> Ready: all stems committed
     Preparing --> Failed: error
     Separating --> Failed: error

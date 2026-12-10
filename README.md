@@ -32,7 +32,7 @@ Sources/StemPlay/
     └── Storage/        WAV와 프로젝트 정보 저장·복원
 ```
 
-M0.1의 재생 화면은 Presentation에, 재생 엔진은 Infrastructure/Audio에 있다.
+현재 화면은 Presentation, 가져오기·재생·모니터 조율은 Application의 PlayerSession, 스템별 볼륨·Mute 상태는 Domain의 MixerState가 담당한다. Infrastructure/Storage는 현재 WAV 열기와 검증만 담당한다. 자동 저장·재사용과 장치 일반화, 레벨 미터 전환은 [M1 계획](docs/ROADMAP.md)에 포함된다.
 
 ## 6스템 재생 앱 실행 방법
 
