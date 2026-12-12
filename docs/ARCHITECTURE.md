@@ -28,7 +28,7 @@ Domain은 프로젝트·스템·믹서 상태와 포트를 정의하고, Infrast
 | Infrastructure/Storage | WAV/JSON·검증·원자적 저장 | LocalProjectRepository.swift |
 | Resources / Tests | 리소스 및 검증 자산 | 구현 승인 후 생성 |
 
-현재 구조는 StemPlayApp.swift(화면·파일 선택), PlayerSession.swift(가져오기·재생·모니터 상태 조율), MixerState.swift(스템 역할·볼륨·Mute), StemFiles.swift(WAV 열기·검증), SongSeparator.swift(로컬 분리 프로세스), Tools/M03/separate.py(추론·WAV 생성), StemMixer.swift(동기 재생)로 구성된다. 표의 저장·복원 서비스는 후속 구현 대상이다.
+현재 구조는 StemPlayApp.swift(화면·파일 선택), PlayerSession.swift(가져오기·재생·모니터 상태 조율), MixerState.swift(스템 역할·볼륨·Mute), StemFiles.swift(WAV 열기·검증), SongSeparator.swift(로컬 분리 프로세스), Tools/M03/separate.py(추론·WAV 생성), StemMixer.swift(동기 재생)로 구성된다. 현재 ProjectStore.swift가 6스템 검증과 v1 프로젝트 저장·복원을 담당한다. 표의 파일명은 목표 구조의 예시다.
 
 ## 분리와 재생의 경계
 
