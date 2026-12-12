@@ -1,16 +1,16 @@
 # 기술 스택 및 선정 근거
 
-기준일: 2026-12-08. M0.3 로컬 실측과 배포 전 검증 항목을 구분한다.
+기준일: 2026-12-12. M0.3 로컬 실측과 배포 전 검증 항목을 구분한다.
 
 | 영역 | 기존 기술안 | 선정 근거 | 현재 상태 |
 | --- | --- | --- | --- |
 | 언어·UI | Swift / SwiftUI | macOS 네이티브 UI와 플랫폼 통합 | 기존안, 버전 미고정 |
-| 오디오 재생 | AVAudioEngine / AVAudioPlayerNode | 여러 스템과 입력을 한 그래프로 관리 | 동기화·탐색·부하 검증 필요 |
-| 장치 제어 | Core Audio | 장치 열거·선택·변경 처리 | AVAudioEngine 연결 방식 미검증 |
+| 오디오 재생 | AVAudioEngine / AVAudioPlayerNode | 여러 스템과 입력을 한 그래프로 관리 | 10분 오프라인 동기화·20회 탐색 통과. 실기기 캡처 정렬은 미측정 |
+| 장치 제어 | Core Audio | 장치 열거·선택·변경 처리 | 장치 선택·출력 전환 확인. F06 이후 물리 재연결 사용자 확인. 다른 샘플레이트 조합 미검증 |
 | 디코딩 | AVFoundation | 로컬 음원 디코딩 및 포맷 처리 | 파일 형식별 지원 검증 필요 |
 | AI | MLX + HTDemucs | Apple Silicon을 우선 활용하려는 기존 방향 | Python MLX 6스템 추론 확인 |
 | PoC 실행기 | Python MLX worker | M0.3에서 별도 프로세스로 추론 검증 | 앱 패키징 미검증 |
-| 저장 | Codable / JSON / WAV | 읽기 쉬운 메타데이터와 재사용 가능한 분리 음원 | schema 및 PCM 규격 미정 |
+| 저장 | Codable / JSON / WAV | 읽기 쉬운 메타데이터와 재사용 가능한 분리 음원 | v1 JSON과 32비트 부동소수점 스템 WAV 구현. P2 테이크 형식은 설계 단계 |
 | 효과 | Audio Unit | 네이티브 효과 처리·확장 후보 | P1, MVP 필수 아님 |
 
 ## MLX + HTDemucs를 확정 기술로 쓰지 않는 이유

@@ -13,7 +13,7 @@ extension StemMixerTests {
                 try await Task.sleep(for: .milliseconds(20))
             }
         }
-        if mode == "project" || mode == "damaged" {
+        if ["project", "damaged", "full"].contains(mode) {
             session.openProject(source)
         } else {
             session.importSong(source)
@@ -28,6 +28,19 @@ extension StemMixerTests {
         guard let project = session.project else { throw PlaybackError(message: session.message) }
         precondition(session.length == 1543500 && !session.monitoring)
         let files = try StemFiles.open(project.stems)
+        if mode == "full" {
+            session.setVolume(0.9, for: .vocals)
+            session.flushSaves()
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !session.message.hasPrefix("믹서 저장 실패") {
+                guard ContinuousClock.now < deadline else {
+                    throw PlaybackError(message: "저장 실패 안내를 확인하지 못했습니다.")
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            print("PASS:", session.message)
+            return
+        }
         if mode == "create" {
             for (index, stem) in Stem.allCases.enumerated() {
                 session.setVolume(Float(index + 1) / 8, for: stem)
