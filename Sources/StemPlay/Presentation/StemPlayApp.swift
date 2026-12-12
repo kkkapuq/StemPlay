@@ -21,23 +21,23 @@ private struct PlayerView: View {
                     .font(.title2).frame(width: 48, height: 48)
                     .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(session.separator.song?.lastPathComponent ?? session.title)
+                    Text(session.opening?.lastPathComponent ?? session.title)
                         .font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-                    Text(session.separator.song != nil ? (session.separator.cancelling ? "취소 중…" : "6트랙으로 분리 중…") : session.directory == nil ? "원곡을 열어 연습을 시작하세요" :
+                    Text(session.opening != nil ? (session.cancelling ? "취소 중…" : session.phase) : session.directory == nil ? "원곡을 열어 연습을 시작하세요" :
                             (session.playing ? "6 stems · 재생 중" : session.paused ? "6 stems · 일시정지" : "6 stems · 재생 준비"))
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if session.separator.song != nil {
+                if session.opening != nil {
                     ProgressView().controlSize(.small)
-                    Button("취소") { session.separator.cancel() }.disabled(session.separator.cancelling)
+                    Button("취소") { session.cancelImport() }.disabled(session.cancelling)
                 } else {
                     Menu {
-                        Button("원곡 열기…") { choose(folder: false) }
-                        Button("스템 폴더 열기…") { choose(folder: true) }
+                        Button("원곡 열기…") { choose(project: false) }
+                        Button("프로젝트 열기…") { choose(project: true) }
                     } label: {
                         Label("원곡 열기…", systemImage: "folder")
-                    } primaryAction: { choose(folder: false) }
+                    } primaryAction: { choose(project: false) }
                 }
             }
             PlaybackControls(session: session)
@@ -72,6 +72,7 @@ private struct PlayerView: View {
                     }.frame(minHeight: 28)
                 }
             }
+            .disabled(session.opening != nil)
             Divider()
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
@@ -91,8 +92,7 @@ private struct PlayerView: View {
                 }.disabled(session.preparingOutput || session.monitorPending || session.inputDevice == nil || session.outputDevice == nil)
             }
             if session.monitoring {
-                Text("입력 " + meterText(session.inputDB) + "   ·   모니터 출력 " + meterText(session.monitorDB))
-                    .font(.caption).monospacedDigit()
+                InstrumentMeters(session: session)
             }
             HStack {
                 Text("입력 Gain")
@@ -118,13 +118,13 @@ private struct PlayerView: View {
             NSApp.activate(ignoringOtherApps: true)
             if session.directory == nil, CommandLine.arguments.count == 2 {
                 let url = URL(fileURLWithPath: CommandLine.arguments[1])
-                if url.hasDirectoryPath { session.loadFolder(url) } else { session.importSong(url) }
+                if url.lastPathComponent == "project.json" { session.openProject(url) }
+                else if url.hasDirectoryPath { session.loadFolder(url) }
+                else { session.importSong(url) }
             }
         }
-        .onReceive(Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()) { _ in
-            session.refreshLevels()
-        }
-        .onDisappear { session.separator.cancel(); session.endMonitor(); session.stop() }
+        .onDisappear { session.cancelImport(); session.endMonitor(); session.stop(); session.flushSaves() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in session.flushSaves() }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
             session.refreshDevice()
         }
@@ -149,19 +149,16 @@ private struct PlayerView: View {
         .labelsHidden().lineLimit(1)
     }
 
-    private func meterText(_ value: Float?) -> String {
-        guard let value else { return "확인 중" }
-        return value <= -100 ? "신호 없음" : String(Int(value.rounded())) + " dBFS"
-    }
-
-    private func choose(folder: Bool) {
+    private func choose(project: Bool) {
         let panel = NSOpenPanel()
-        panel.canChooseFiles = !folder
-        panel.canChooseDirectories = folder
-        if !folder { panel.allowedContentTypes = [.wav, .mp3] }
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = project ? [.json] : [.wav, .mp3]
+        if project { panel.directoryURL = session.store.root }
+
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        if folder { session.loadFolder(url) } else { session.importSong(url) }
+        if project { session.openProject(url) } else { session.importSong(url) }
     }
 }
 

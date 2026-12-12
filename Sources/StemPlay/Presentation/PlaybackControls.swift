@@ -4,7 +4,7 @@ struct PlaybackControls: View {
     let session: PlayerSession
     @State private var preview: Double?
 
-    private var available: Bool { session.length > 0 && session.separator.song == nil }
+    private var available: Bool { session.length > 0 && session.opening == nil }
     private var frame: Double { preview ?? Double(session.position) }
     private var action: String { session.playing ? "일시정지" : session.paused ? "재개" : "재생" }
 

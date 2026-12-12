@@ -27,7 +27,7 @@ test: .build/StemMixerTests
 	@mkdir -p .build
 	$(SWIFTC) $(FLAGS) -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker Resources/Info.plist $(filter %.swift,$^) -o $@
 
-.build/StemMixerTests: $(CORE) Tests/StemPlayTests/StemMixerTests.swift | $(OVERLAY)
+.build/StemMixerTests: $(CORE) $(wildcard Tests/StemPlayTests/*.swift) | $(OVERLAY)
 	@mkdir -p .build
 	$(SWIFTC) $(FLAGS) $^ -o $@
 

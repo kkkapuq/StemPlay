@@ -3,6 +3,12 @@ import AVFoundation
 @main
 enum StemMixerTests {
     @MainActor static func main() async throws {
+        if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--project-test" {
+            try await checkProject(mode: CommandLine.arguments[2],
+                                   root: URL(fileURLWithPath: CommandLine.arguments[3]),
+                                   source: URL(fileURLWithPath: CommandLine.arguments[4]))
+            return
+        }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -21,6 +27,9 @@ enum StemMixerTests {
             let file = try AVAudioFile(forWriting: folder.appendingPathComponent(stem.rawValue + ".wav"), settings: settings)
             try file.write(from: buffer)
         }
+        precondition(SignalLevel(nil).segments == 0 && SignalLevel(.nan).decibels == nil)
+        precondition(SignalLevel(-100).segments == 0 && SignalLevel(-60).segments == 0)
+        precondition(SignalLevel(-20).segments == 20 && SignalLevel(2).segments == 30)
         checkDevices()
         let session = PlayerSession()
         precondition(!session.monitoring && !session.playing)
@@ -245,7 +254,10 @@ enum StemMixerTests {
                 precondition(status == .success)
             }
             guard let level = route.inputLevel(channel: channel), level > -60, level < 0 else { fatalError("missing input meter") }
-            if gain > 0 { precondition((route.outputLevel() ?? -120) > -60) }
+            guard let post = route.outputLevel() else { fatalError("missing monitor meter") }
+            if gain > 0 {
+                precondition(SignalLevel(post).segments > 0 && post < level, "gain: \(level), \(post)")
+            }
             for side in 0..<2 {
                 let value = output.floatChannelData![side][511]
                 precondition(abs(value - expected - Float(side + 1) * 0.01) < 0.0001, "unexpected monitor mix: \(value)")
@@ -258,6 +270,14 @@ enum StemMixerTests {
             precondition(status == .success)
         }
         precondition(abs(output.floatChannelData![0][511] - 0.16) < 0.0001, "shifted mix: \(output.floatChannelData![0][511])")
+        // Allow the native average-power meters to decay after the buffers end.
+        for _ in 0..<192 {
+            let status = try engine.renderOffline(512, to: output)
+            precondition(status == .success)
+        }
+        guard let quiet = shifted.outputLevel(), let silent = shifted.inputLevel(channel: 1) else { fatalError("missing levels") }
+        precondition(SignalLevel(quiet).segments == 0 && SignalLevel(silent).segments == 0, "silence: \(quiet), \(silent)")
+        print("PASS: meter range, gain attenuation and silence")
         print("PASS: four-channel input selection, stereo monitor gain and independent backing")
     }
 }

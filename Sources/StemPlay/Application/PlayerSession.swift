@@ -6,7 +6,33 @@ import Observation
 final class PlayerSession {
     private let mixer: StemMixer
 
-    init(mixer: StemMixer = StemMixer()) { self.mixer = mixer }
+    let store: ProjectStore
+    private(set) var project: SavedProject?
+    private let saves = DispatchQueue(label: "StemPlay.project-saves")
+    private var importTask: Task<Void, Never>?
+    private(set) var opening: URL?
+    private(set) var phase = ""
+    private(set) var cancelling = false
+
+    init(mixer: StemMixer = StemMixer(), projectRoot: URL = ProjectStore.library) {
+        self.mixer = mixer
+        store = ProjectStore(root: projectRoot)
+    }
+
+    func flushSaves() { saves.sync {} }
+
+    private func saveMix() {
+        guard var current = project else { return }
+        current.manifest.update(mix)
+        project = current
+        let snapshot = current
+        saves.async { [weak self] in
+            do { try ProjectStore.write(snapshot) }
+            catch {
+                Task { @MainActor in self?.message = "믹서 저장 실패 · " + error.localizedDescription }
+            }
+        }
+    }
 
     let separator = SongSeparator()
     private(set) var title = "원곡 선택"
@@ -48,16 +74,19 @@ final class PlayerSession {
     func setVolume(_ value: Float, for stem: Stem) {
         mix.setVolume(value, for: stem)
         applyMix(for: stem)
+        saveMix()
     }
 
     func setMuted(_ enabled: Bool, for stem: Stem) {
         mix.setMuted(enabled, for: stem)
         applyMix(for: stem)
+        saveMix()
     }
 
     func setSolo(_ enabled: Bool, for stem: Stem) {
         mix.setSolo(enabled, for: stem)
         for track in Stem.allCases { applyMix(for: track) }
+        saveMix()
     }
 
     private func applyMix(for stem: Stem) {
@@ -162,19 +191,79 @@ final class PlayerSession {
         if resume { play() }
     }
 
-    func importSong(_ url: URL) {
+    func cancelImport() {
+        guard importTask != nil else { return }
+        cancelling = true
+        importTask?.cancel()
+        separator.cancel()
+    }
+
+    func importSong(_ url: URL) { beginOpen(url, manifest: false) }
+    func openProject(_ url: URL) { beginOpen(url, manifest: true) }
+
+    private func beginOpen(_ url: URL, manifest: Bool) {
+        guard opening == nil else { return }
         stop()
+        flushSaves()
+        opening = url
+        phase = "저장된 프로젝트 확인 중…"
         message = ""
-        do {
-            try separator.start(url) { [weak self] result in
-                guard let self else { return }
-                switch result {
-                case .success(let tracks): loadFolder(tracks, name: url.lastPathComponent)
-                case .failure(let error):
-                    message = error is CancellationError ? "분리를 취소했습니다." : error.localizedDescription
+        importTask = Task {
+            defer { opening = nil; importTask = nil; cancelling = false }
+            do {
+                let saved: SavedProject
+                if manifest {
+                    guard url.lastPathComponent == "project.json" else {
+                        throw PlaybackError(message: "프로젝트 폴더의 project.json을 선택하세요.")
+                    }
+                    saved = try await store.readProject(url.deletingLastPathComponent())
+                } else {
+                    let key = try await store.sourceKey(url)
+                    if let cached = try await store.lookup(key) {
+                        saved = cached
+                    } else {
+                        saved = try await separateAndSave(url, key: key)
+                    }
                 }
+                try Task.checkCancellation()
+                try mixer.load(saved.stems)
+                endMonitor()
+                project = saved
+                directory = saved.stems
+                title = saved.manifest.name
+                length = mixer.length
+                sampleRate = mixer.sampleRate
+                mix = MixerState()
+                for stem in Stem.allCases {
+                    let track = saved.manifest.tracks[stem.rawValue]!
+                    mix.setVolume(track.volume, for: stem)
+                    mix.setMuted(track.mute, for: stem)
+                    mix.setSolo(track.solo, for: stem)
+                }
+                for stem in Stem.allCases { applyMix(for: stem) }
+                message = "저장된 프로젝트 · " + title
+            } catch {
+                message = Task.isCancelled ? "열기를 취소했습니다." : error.localizedDescription
             }
-        } catch { message = error.localizedDescription }
+        }
+    }
+
+    private func separateAndSave(_ source: URL, key: String) async throws -> SavedProject {
+        let stage = store.root.appendingPathComponent(".import-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: stage) }
+        let copy = stage.appendingPathComponent("source").appendingPathExtension(source.pathExtension)
+        try await store.snapshot(source, to: copy, expected: key)
+        try Task.checkCancellation()
+        phase = "6트랙으로 분리 중…"
+        let _: URL = try await withCheckedThrowingContinuation { continuation in
+            do { try separator.start(copy, job: stage) { continuation.resume(with: $0) } }
+            catch { continuation.resume(throwing: error) }
+        }
+        try Task.checkCancellation()
+        phase = "프로젝트 저장 중…"
+        try FileManager.default.removeItem(at: copy)
+        return try await store.commit(stage: stage, source: source, key: key)
     }
 
     func loadFolder(_ url: URL, name: String? = nil) {
@@ -183,6 +272,7 @@ final class PlayerSession {
             try mixer.load(url)
             length = mixer.length
             sampleRate = mixer.sampleRate
+            project = nil
             directory = url
             title = name ?? url.lastPathComponent
             message = ""
@@ -200,7 +290,7 @@ final class PlayerSession {
     }
 
     func seek(to frame: Int64) {
-        guard length > 0, separator.song == nil else { return }
+        guard length > 0, opening == nil else { return }
         position = min(length, max(0, frame))
         if position == length { halt(at: length) }
         else if playing && !preparingOutput { play() }
@@ -217,7 +307,7 @@ final class PlayerSession {
     }
 
     func play() {
-        guard length > 0, separator.song == nil, !monitorPending || monitoring || playing else { return }
+        guard length > 0, opening == nil, !monitorPending || monitoring || playing else { return }
         if position == length { position = 0 }
         let id = UUID()
         generation = id
