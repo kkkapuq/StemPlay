@@ -9,7 +9,7 @@ final class SongSeparator {
     private var process: Process?
     private let root = Bundle.main.executableURL!.deletingLastPathComponent().deletingLastPathComponent()
 
-    func start(_ input: URL, completion: @escaping (Result<URL, Error>) -> Void) throws {
+    func start(_ input: URL, job: URL, completion: @escaping (Result<URL, Error>) -> Void) throws {
         guard process == nil else { throw PlaybackError(message: "분리 작업이 진행 중입니다.") }
         let build = root.appendingPathComponent(".build")
         let python = build.appendingPathComponent("m03-env/bin/python")
@@ -18,9 +18,7 @@ final class SongSeparator {
         guard fm.isExecutableFile(atPath: python.path), fm.fileExists(atPath: worker.path) else {
             throw PlaybackError(message: "로컬 분리 환경을 찾을 수 없습니다. README의 M0.3 준비 절차를 확인하세요.")
         }
-        let job = build.appendingPathComponent("imports").appendingPathComponent(UUID().uuidString)
-        try fm.createDirectory(at: job, withIntermediateDirectories: true)
-        let tracks = job.appendingPathComponent("tracks")
+        let tracks = job.appendingPathComponent("stems")
         let log = job.appendingPathComponent("worker.log")
         let child = Process()
         do {
@@ -46,7 +44,7 @@ final class SongSeparator {
                         let detail = (try? String(contentsOf: log, encoding: .utf8))?.split(separator: "\n").last
                         result = .failure(PlaybackError(message: "분리 실패 · " + (detail.map(String.init) ?? "로컬 실행 환경과 음원을 확인하세요.")))
                     }
-                    if case .failure = result { try? FileManager.default.removeItem(at: job) }
+                    try? FileManager.default.removeItem(at: log)
                     self.process = nil
                     self.song = nil
                     self.cancelling = false
@@ -57,7 +55,7 @@ final class SongSeparator {
             process = child
             song = input
         } catch {
-            try? fm.removeItem(at: job)
+            try? fm.removeItem(at: log)
             throw error
         }
     }
