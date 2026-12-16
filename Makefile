@@ -15,10 +15,15 @@ endif
 endif
 
 .PHONY: build run test
-build: .build/StemPlay
+build: .build/StemPlay.app/Contents/MacOS/StemPlay
+
+.build/StemPlay.app/Contents/MacOS/StemPlay: .build/StemPlay Resources/Info.plist
+	@mkdir -p $(@D)
+	cp Resources/Info.plist .build/StemPlay.app/Contents/Info.plist
+	cp $< $@
 
 run: build
-	.build/StemPlay
+	.build/StemPlay.app/Contents/MacOS/StemPlay
 
 test: .build/StemMixerTests
 	.build/StemMixerTests

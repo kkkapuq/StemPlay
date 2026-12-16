@@ -7,7 +7,8 @@ final class SongSeparator {
     private(set) var song: URL?
     private(set) var cancelling = false
     private var process: Process?
-    private let root = Bundle.main.executableURL!.deletingLastPathComponent().deletingLastPathComponent()
+    private let root = (Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.bundleURL : Bundle.main.executableURL!)
+        .deletingLastPathComponent().deletingLastPathComponent()
 
     func start(_ input: URL, job: URL, completion: @escaping (Result<URL, Error>) -> Void) throws {
         guard process == nil else { throw PlaybackError(message: "분리 작업이 진행 중입니다.") }

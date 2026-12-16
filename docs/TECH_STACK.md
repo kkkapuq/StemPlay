@@ -10,7 +10,7 @@
 | 디코딩 | AVFoundation | 로컬 음원 디코딩 및 포맷 처리 | 파일 형식별 지원 검증 필요 |
 | AI | MLX + HTDemucs | Apple Silicon을 우선 활용하려는 기존 방향 | Python MLX 6스템 추론 확인 |
 | PoC 실행기 | Python MLX worker | M0.3에서 별도 프로세스로 추론 검증 | 앱 패키징 미검증 |
-| 저장 | Codable / JSON / WAV | 읽기 쉬운 메타데이터와 재사용 가능한 분리 음원 | v1 JSON과 32비트 부동소수점 스템 WAV 구현. P2 테이크 형식은 설계 단계 |
+| 저장 | Codable / JSON / WAV | 읽기 쉬운 메타데이터와 재사용 가능한 분리 음원 | v1 자동 저장 및 v2 .stemplay 패키지 구현. 6개 WAV·믹서 복원 검증. 테이크는 후속 단계 |
 | 효과 | Audio Unit | 네이티브 효과 처리·확장 후보 | P1, MVP 필수 아님 |
 
 ## MLX + HTDemucs를 확정 기술로 쓰지 않는 이유

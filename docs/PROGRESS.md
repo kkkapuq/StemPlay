@@ -4,7 +4,7 @@
 
 ## 2026-12-16 진행 요약
 
-**다음 구현은 일반 앱의 저지연 모니터링 설정이다.** 사용자가 기능 구현을 우선하도록 요청했다. M2의 남은 원인 분석과 종합 검증은 뒤로 옮기고, MVP 인수는 열린 상태로 둔다. [기능별 개발 순서](ROADMAP.md#구현-우선순위)
+**일반 앱에 저지연 모니터링을 구현했다. P2 패키지 저장·열기도 구현했다. 다음 기능은 녹음과 다시 듣기다.** 사용자가 기능 구현을 우선하도록 요청했다. M2의 남은 원인 분석과 종합 검증은 뒤로 옮기고, MVP 인수는 열린 상태로 둔다. [기능별 개발 순서](ROADMAP.md#구현-우선순위)
 
 ### 테스트 결과
 
@@ -15,31 +15,31 @@
 | F04–F05·N04 재생 | 512프레임 실기기 루프백 630초, 탐색 20회, 검출 피크 4,418개, 스템 간 최대 오차 0프레임 | 44.1 kHz에서 통과. 실연 중 탐색·일시정지·재개도 사용자 확인 |
 | F06–F07 장치·모니터 | USB 해제 시 안전 정지, 재연결 후 수동 복구, 입력·출력 미터 및 Gain 반응 확인 | 사용자 실기기 통과 |
 | N05 버퍼별 왕복 지연 | 512·256·128프레임에서 각각 26.236·14.626·8.821 ms. 설정당 39회 모두 검출, 콜백 불연속 0회 | 44.1 kHz 물리 루프백. 앱 모니터 지연은 별도 측정 대상 |
-| N05 실연 | 128프레임 테스트 빌드에서 5분 이상 베이스 연주. 큰 불편 없음. 앱 내부 조회 458건 모두 128프레임 | 일반 앱의 자동 버퍼 선택은 구현 대기 |
+| N05 실연 | 128프레임 테스트 빌드에서 5분 이상 베이스 연주. 큰 불편 없음. 앱 내부 조회 458건 모두 128프레임 | 일반 앱 자동 선택 구현, 실연 재확인 대기 |
 | F09 저장·복원 | 원곡 이동·삭제 후 복원, 스템 누락·손상 거부, 첫 분리와 믹서 저장 중 공간 부족 시 기존 프로젝트 보존 확인 | v1 폴더 형식. 첫 분리의 한국어 공간 부족 안내 확인 |
 
 ### 다음 세션 인수인계
 
-기준 코드는 `main`의 `a65cef3`이다. 이후 이번 인수인계까지 변경한 파일은 문서뿐이다. 시작 전에 `git status -sb`와 `git log -1 --oneline`으로 이후 변경을 확인한다. [개발 지침](../AGENTS.md)과 [실행법](../README.md)을 읽고 [요구사항](REQUIREMENTS.md)의 기능 번호를 아래 구현과 대조한다.
+저지연 구현 직전 기준은 `main`의 `bcee553`이다. 시작 전에 `git status -sb`와 `git log -1 --oneline`으로 이후 변경을 확인한다. [개발 지침](../AGENTS.md)과 [실행법](../README.md)을 읽고 [요구사항](REQUIREMENTS.md)의 기능 번호를 아래 구현과 대조한다.
 
-**첫 작업은 일반 앱의 저지연 모니터링이다.** 일반 실행 경로는 `make run` → `.build/StemPlay`다. 실연 시험에 사용한 `.build/StemPlayPractice`와 로컬 측정 도구는 Git에 포함되지 않는다. 이전에 외부 도구에서 128, 별도 프로세스에서 512가 관측됐다. 일반 앱이 실제로 사용하는 장치에서 엔진 시작 후 적용값을 다시 읽어 판정한다.
+**다음 구현은 P2 1× 녹음과 테이크 재생이다.** 일반 실행 경로는 `make run` → `.build/StemPlay.app/Contents/MacOS/StemPlay`다. 실연 시험에 사용한 `.build/StemPlayPractice`와 로컬 측정 도구는 Git에 포함되지 않는다. 이전에 외부 도구에서 128, 별도 프로세스에서 512가 관측됐다. 일반 앱이 실제로 사용하는 장치에서 엔진 시작 후 적용값을 다시 읽어 판정한다.
 
 | 기획·설계 항목 | 현재 코드에서 확인할 곳 | 판정과 후속 조치 |
 | --- | --- | --- |
 | F01–F03 사전 분리 | [SongSeparator.start](../Sources/StemPlay/Infrastructure/AI/SongSeparator.swift), [separate](../Tools/M03/separate.py) | 모델의 여섯 역할을 각각 저장한다. 로컬 Python 실행기와 가중치 캐시에 의존한다. 새 Mac 설치 및 모델 누락은 M2에서 확인한다. |
 | F04–F05·N04 공통 재생 | [StemMixer.play](../Sources/StemPlay/Infrastructure/Audio/StemMixer.swift), [MixerState](../Sources/StemPlay/Domain/MixerState.swift) | 공통 시작 시각과 프레임을 사용한다. 512프레임에서 확인한 실기기 정렬 결과를 다른 버퍼에 적용할 때는 재확인이 필요하다. |
 | F06 장치·채널 | [AudioRoute](../Sources/StemPlay/Infrastructure/Audio/AudioDevice.swift), [채널 선택](../Sources/StemPlay/Presentation/StemPlayApp.swift) | 입력·출력 장치와 입력 채널을 선택한다. 출력은 첫 스테레오 쌍을 사용한다. F06의 ‘채널’에 별도 출력 쌍 선택까지 포함할지는 미확정이다. |
-| F07·N05 저지연 | [PlayerSession.startMonitor / endMonitor / resetRoute](../Sources/StemPlay/Application/PlayerSession.swift), [StemMixer.configure / releaseRoute](../Sources/StemPlay/Infrastructure/Audio/StemMixer.swift) | 장치 라우팅과 모니터링은 구현됐다. 일반 앱의 버퍼 요청·적용값 확인·대체값 선택·복원은 구현 전이다. [첫 작업의 완료 기준](ROADMAP.md#일반-앱-저지연-모니터링)을 따른다. |
+| F07·N05 저지연 | [PlayerSession.startMonitor / endMonitor / resetRoute](../Sources/StemPlay/Application/PlayerSession.swift), [StemMixer.configure / releaseRoute](../Sources/StemPlay/Infrastructure/Audio/StemMixer.swift) | 장치 라우팅과 모니터링은 구현됐다. [MonitorBuffer](../Sources/StemPlay/Infrastructure/Audio/MonitorBuffer.swift)가 버퍼 선택과 조건부 복원을 담당한다. 일반 앱 실기기 확인은 남았다. [첫 작업의 완료 기준](ROADMAP.md#일반-앱-저지연-모니터링)을 따른다. |
 | N03 실행 문맥 | [PlayerSession.flushSaves / beginOpen](../Sources/StemPlay/Application/PlayerSession.swift), [목표 구조](ARCHITECTURE.md) | 메인 액터에서 오디오 제어와 저장 큐 동기 대기가 일어난다. 실행 문맥 분리는 부분 구현이며 느린 저장소에서 실제 화면 멈춤 여부는 미측정이다. |
-| F09·N06 저장 | [ProjectStore](../Sources/StemPlay/Infrastructure/Storage/ProjectStore.swift), [복원 시험](../Tests/check_project_reuse.py), [용량 부족 시험](../Tests/check_disk_full.py) | v1 폴더에 JSON과 WAV 6개를 보관한다. 원곡은 분리 중에만 복사한다. P2 패키지로 확장할 때 기존 프로젝트 읽기와 원본 보존을 확인한다. |
-| P1·P2 후속 기능 | [P2 인수 기준](REQUIREMENTS.md#p2-연습-프로젝트-인수-기준), [구현 순서](ROADMAP.md#구현-우선순위) | 파형·반복·효과, 패키지·녹음·테이크 재생·피치 및 속도 조절은 미구현이다. 기능 우선 요청에 따라 연습 프로젝트부터 진행하는 순서안이다. |
+| F09·N06 저장 | [ProjectStore](../Sources/StemPlay/Infrastructure/Storage/ProjectStore.swift), [복원 시험](../Tests/check_project_reuse.py), [용량 부족 시험](../Tests/check_disk_full.py) | v1 폴더에 JSON과 WAV 6개를 보관한다. 원곡은 분리 중에만 복사한다. v2 패키지 별도 저장과 v1 보존을 [검증했다](../Tests/check_package.py). |
+| P1·P2 후속 기능 | [P2 인수 기준](REQUIREMENTS.md#p2-연습-프로젝트-인수-기준), [구현 순서](ROADMAP.md#구현-우선순위) | 패키지 저장·열기를 구현했다. 파형·반복·효과, 녹음·테이크 재생·피치 및 속도 조절은 미구현이다. |
 
 변경 후에는 `make build test`와 `.build/StemMixerTests --long`으로 기존 재생·탐색·믹서 동작을 확인한다. 저장을 수정한 경우 README의 로컬 모델과 기존 35초 시험 음원이 준비된 환경에서 두 저장 시험을 실행한다. 오프라인 렌더 결과와 일반 앱 실연 결과는 각각 기록한다.
 
 ### 할 일 — 기능 구현 순서안
 
-- [ ] **일반 앱 저지연 모니터링** — 지원 장치에서 128프레임을 우선 요청하고 적용값을 읽는다. 거부 시 256·512프레임 또는 기존 유효 설정을 사용한다. 장치 전환·재연결과 종료 시 설정을 관리한다.
-- [ ] **P2 프로젝트** — v1을 열어 별도 `.stemplay`로 저장하고 옮긴 뒤 6스템과 믹서를 복원한다.
+- [x] **일반 앱 저지연 모니터링 구현** — 지원 장치에서 128프레임을 우선 요청하고 적용값을 읽는다. 거부 시 256·512프레임 또는 기존 유효 설정을 사용한다. 장치 전환·재연결과 종료 시 설정을 관리한다.
+- [x] **P2 프로젝트** — v1을 열어 별도 `.stemplay`로 저장하고 옮긴 뒤 6스템과 믹서를 복원한다.
 - [ ] **P2 녹음·다시 듣기** — 1배속에서 입력 원본을 테이크별로 보존하고 선택한 연주를 반주와 동기 재생한다.
 - [ ] **P2 연습 설정** — 피치·속도를 독립 조절하고 녹음 당시 설정으로 다시 듣는다.
 - [ ] **P1 편의 기능** — 파형 및 A–B 반복, 이후 EQ와 Audio Unit 효과를 구현한다.
@@ -298,3 +298,19 @@ M2 Pro·16 GiB·macOS 26.6.2, Scarlett Solo 4th Gen USB, 44.1 kHz. Output L → 
 M2 Pro·16 GiB·macOS 26.6.2, Scarlett Solo 4th Gen USB, 44.1 kHz. StemPlay 실연 테스트 빌드에서 장치 버퍼를 128프레임으로 설정했다. 앱 내부에서 2초 간격으로 조회한 후속 로그 458건 모두 128프레임을 반환했다.
 
 사용자는 5분 이상 베이스를 연주한 뒤 Bass Mute 반주에 맞춘 연주, 체감 지연, 소리 깨짐·끊김, 재생 위치 이동 및 일시정지·재개에서 크게 불편한 점이 없었다고 보고했다. 사용성 확인 결과로 기록한다. 이번 실연 중 앱 모니터 지연과 드롭아웃 횟수는 별도로 측정하지 않았다. 앞서 측정한 8.821 ms는 128프레임 물리 루프백 왕복 지연이다.
+
+### 2026-12-16 — 일반 앱 F07·N05 구현
+
+일반 실행 파일에서 Monitor 시작 시 실제 엔진 장치(서로 다른 입출력은 비공개 통합 장치)의 지원 범위를 확인한다. 128 → 256 → 512 순으로 시도하며 현재 값이 후보와 같으면 쓰지 않는다. 엔진 시작 후 장치 ID·샘플레이트·버퍼를 로그에 남긴다. 엔진 시작 실패 시 앱이 바꾼 버퍼를 원복할 수 있으면 재시도한다. 정상 종료·모니터 해제·경로 변경 시 UID와 현재 값이 일치할 때만 복원한다. 예상 밖의 적용값은 외부 변경과 구별할 수 없어 유지한다. 장치 소실·복원 실패는 로그로 남긴다.
+
+- 일반 앱 빌드 성공. 샌드박스에서 AVAudioPlayerNode 초기화가 실패하여 샌드박스 밖에서 `make build test` 및 `.build/StemMixerTests --long` 통과.
+- 모의 장치에서 범위 제한·순차 거부·적용값 불변·외부 변경·장치 소실·복원 확인. 오프라인에서 6스템 10분·탐색 20회 정렬, 일시정지·재개, Mute/Solo, 입력 선택과 미터 확인.
+- 미검증 항목은 일반 앱 실기기에서 요청 수락·거부, 통합 장치, 반주 탐색·미터, USB 재연결 후 수동 재개, 종료 후 원복이다. 기존 테스트 빌드 실연과 별도로 확인한다. 새 지연 측정은 없다.
+
+### 2026-12-16 — P2 패키지 저장·열기
+
+상단 열기 메뉴에서 별도 `.stemplay`로 저장한다. 원본 v1을 유지하고 새 패키지로 전환해 믹서를 자동 저장한다. 앱 번들에 문서 유형을 선언했다. 개발용 단일 실행 파일도 유지한다.
+
+- `make build test`, `python3 Tests/check_package.py --disk` 통과. 44.1 kHz 스테레오 12초 합성 WAV 6개로 v1 변환 후 원본 JSON 불변, 임시 v1 제거 및 패키지 이동·개명 후 별도 프로세스에서 볼륨·Mute·Solo와 6개 WAV 복원 확인. 패키지 재복사, 덮어쓰기 거부, 저장 중 취소, 64 MiB HFS+ 이미지 내 용량 부족 후 직전 정상본 재개방, 미지원 버전·스템 누락 거부 확인.
+- `python3 Tests/check_project_reuse.py`, `python3 Tests/check_disk_full.py` 통과. 기존 v1 캐시 재사용, 원곡 없는 복원, 첫 분리 및 믹서 저장 중 공간 부족 회귀 확인.
+- Finder에서 문서로 표시·더블클릭, 일반 앱 저장 패널 조작과 청취는 미검증이다. 녹음·피치·속도는 후속 단계다.

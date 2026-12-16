@@ -89,11 +89,20 @@ final class StemMixer {
         if monitor == nil { engine.stop() }
     }
 
-    func enableMonitor(unit: AVAudioUnit, channel: Int, gain: Float) throws {
+    private var buffer: MonitorBuffer?
+
+    @MainActor func enableMonitor(unit: AVAudioUnit, channel: Int, gain: Float) async throws {
         guard let route, let source = route.input, routeMatches,
               channel > 0, channel <= source.inputs else {
             throw PlaybackError(message: "입력 장치와 채널을 확인하세요.")
         }
+        let device = HALBufferDevice(id: route.id)
+        let setting = MonitorBuffer(device)
+        buffer = setting
+        defer { if monitor == nil { restoreBuffer() } }
+        try await setting.request()
+        try Task.checkCancellation()
+        guard routeMatches else { throw PlaybackError(message: "오디오 장치가 변경되었습니다.") }
         let input = engine.inputNode
         let format = input.inputFormat(forBus: 0)
         guard format.sampleRate > 0, Int(format.channelCount) == route.inputOffset + source.inputs,
@@ -108,10 +117,19 @@ final class StemMixer {
             matrix.enableMeter()
             engine.prepare()
             try matrix.route(channel: channel, gain: 0)
-            if !engine.isRunning { try engine.start() }
+            do {
+                try engine.start()
+            } catch {
+                engine.stop()
+                guard routeMatches, setting.restore() else { throw error }
+                engine.prepare()
+                try engine.start()
+            }
             guard routeMatches else { throw PlaybackError(message: "오디오 장치가 변경되었습니다.") }
+            device.logRunning()
             try matrix.route(channel: channel, gain: gain)
         } catch {
+            engine.stop()
             disableMonitor()
             throw error
         }
@@ -122,6 +140,11 @@ final class StemMixer {
         engine.disconnectNodeInput(monitor.unit)
         engine.detach(monitor.unit)
         self.monitor = nil
+    }
+
+    private func restoreBuffer() {
+        buffer?.restore()
+        buffer = nil
     }
 
     private(set) var route: AudioRoute?
@@ -146,6 +169,7 @@ final class StemMixer {
 
     func releaseRoute() {
         guard !engine.isRunning else { return }
+        restoreBuffer()
         if let route, route.id != route.output.id {
             try? engine.outputNode.auAudioUnit.setDeviceID(route.output.id)
         }
