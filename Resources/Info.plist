@@ -20,5 +20,5 @@
     <key>LSTypeIsPackage</key><true/>
     <key>LSItemContentTypes</key><array><string>local.stemplay.project</string></array>
 </dict></array>
-<key>NSMicrophoneUsageDescription</key><string>선택한 오디오 장치에 연결한 악기를 반주와 함께 들으려면 오디오 입력 접근이 필요합니다.</string>
+<key>NSMicrophoneUsageDescription</key><string>선택한 오디오 장치에 연결한 악기를 녹음하거나 반주와 함께 들으려면 오디오 입력 접근이 필요합니다.</string>
 </dict></plist>

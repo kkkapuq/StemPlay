@@ -12,13 +12,18 @@ struct SavedTrack: Codable {
     var solo = false
 }
 
+typealias RecordedTake = ProjectManifest.Practice.Take
+
 struct ProjectManifest: Codable {
     struct Practice: Codable, Equatable {
         var semitones = 0
         var speed = 1.0
         var takes: [Take] = []
+        var selectedPath: String?
+        var selection: Int? { takes.firstIndex { $0.path == selectedPath } }
 
         struct Take: Codable, Equatable {
+            let sha256: String
             let path: String
             let rate: Double
             let frames: Int64
@@ -48,6 +53,15 @@ struct ProjectManifest: Codable {
 struct SavedProject {
     let folder: URL
     var manifest: ProjectManifest
+    // Local songs keep the original v1 manifest readable by earlier builds.
+    var localPractice = ProjectManifest.Practice()
+    var practice: ProjectManifest.Practice {
+        get { manifest.practice ?? localPractice }
+        set {
+            if manifest.schemaVersion == 1 { localPractice = newValue }
+            else { manifest.practice = newValue }
+        }
+    }
     var stems: URL { folder.appendingPathComponent("stems") }
 }
 
@@ -89,22 +103,23 @@ struct ProjectStore {
         try checkPath(manifestURL)
         let manifest = try JSONDecoder().decode(ProjectManifest.self, from: Data(contentsOf: manifestURL))
         let package = root.pathExtension.lowercased() == "stemplay"
+        var project = SavedProject(folder: root, manifest: manifest)
         switch manifest.schemaVersion {
         case 1 where !package && manifest.practice == nil:
-            break
-        case 2 where package && manifest.practice == .init():
-            let takes = root.appendingPathComponent("takes")
-            try checkPath(takes)
-            guard try fm.contentsOfDirectory(atPath: takes.path).allSatisfy({ $0 == ".DS_Store" }) else {
-                throw PlaybackError(message: "녹음이 포함된 프로젝트는 아직 지원하지 않습니다.")
+            let local = root.appendingPathComponent("practice.json")
+            if fm.fileExists(atPath: local.path) {
+                try checkPath(local)
+                project.localPractice = try JSONDecoder().decode(ProjectManifest.Practice.self, from: Data(contentsOf: local))
             }
+        case 2 where package && manifest.practice != nil:
+            try checkPath(root.appendingPathComponent("takes"))
         default:
             throw PlaybackError(message: "지원하지 않는 프로젝트 버전 또는 연습 설정입니다.")
         }
+        try validatePractice(project)
         guard Set(manifest.tracks.keys) == Set(Stem.allCases.map(\.rawValue)) else {
             throw PlaybackError(message: "6트랙 저장 정보가 불완전합니다.")
         }
-        let project = SavedProject(folder: root, manifest: manifest)
         try checkPath(project.stems)
         for stem in Stem.allCases {
             try checkPath(project.stems.appendingPathComponent(stem.rawValue + ".wav"))
@@ -120,6 +135,35 @@ struct ProjectStore {
             }
         }
         return project
+    }
+
+    private func validatePractice(_ project: SavedProject) throws {
+        let practice = project.practice
+        guard practice.speed == 1, practice.semitones == 0 else {
+            throw PlaybackError(message: "지원하지 않는 연습 설정입니다.")
+        }
+        if !practice.takes.isEmpty { try checkPath(project.folder.appendingPathComponent("takes")) }
+        var paths = Set<String>()
+        for take in practice.takes {
+            let id = (take.path as NSString).lastPathComponent
+            guard let uuid = UUID(uuidString: (id as NSString).deletingPathExtension),
+                  take.path == "takes/" + uuid.uuidString + ".wav", paths.insert(take.path).inserted,
+                  take.startFrame >= 0, take.startFrame < (project.manifest.tracks["vocals"]?.frames ?? 0),
+                  take.speed == 1, take.semitones == 0, take.frames > 0,
+                  take.frames <= Int64(UInt32.max) else {
+                throw PlaybackError(message: "잘못된 테이크 정보입니다.")
+            }
+            let url = project.folder.appendingPathComponent(take.path)
+            try checkPath(url)
+            let audio = try AVAudioFile(forReading: url)
+            guard audio.length == take.frames, audio.processingFormat.sampleRate == take.rate,
+                  audio.processingFormat.channelCount == 1, try hash(url) == take.sha256 else {
+                throw PlaybackError(message: "녹음 테이크가 손상되었습니다.")
+            }
+        }
+        if let selected = practice.selectedPath, !paths.contains(selected) {
+            throw PlaybackError(message: "선택한 테이크를 찾을 수 없습니다.")
+        }
     }
 
     private func checkPath(_ url: URL) throws {
@@ -149,6 +193,15 @@ struct ProjectStore {
         return SavedProject(folder: destination, manifest: manifest)
     }
 
+    static func writePractice(_ project: SavedProject) throws {
+        if project.manifest.schemaVersion == 1 {
+            let url = project.folder.appendingPathComponent("practice.json")
+            try JSONEncoder().encode(project.practice).write(to: url, options: .atomic)
+        } else {
+            try write(project)
+        }
+    }
+
     static func write(_ project: SavedProject) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -174,18 +227,18 @@ extension ProjectStore {
         defer { try? fm.removeItem(at: stage) }
         var manifest = source.manifest
         manifest.schemaVersion = 2
-        manifest.practice = .init()
+        manifest.practice = source.practice
         let copy = SavedProject(folder: stage, manifest: manifest)
         try fm.createDirectory(at: copy.stems, withIntermediateDirectories: false)
         try fm.createDirectory(at: stage.appendingPathComponent("takes"), withIntermediateDirectories: false)
-        for stem in Stem.allCases {
+        let paths = Stem.allCases.map { "stems/" + $0.rawValue + ".wav" } + (manifest.practice?.takes.map(\.path) ?? [])
+        for name in paths {
             try Task.checkCancellation()
-            let name = stem.rawValue + ".wav"
-            let original = source.stems.appendingPathComponent(name)
+            let original = source.folder.appendingPathComponent(name)
             try checkPath(original)
             let input = try FileHandle(forReadingFrom: original)
             defer { try? input.close() }
-            let url = copy.stems.appendingPathComponent(name)
+            let url = copy.folder.appendingPathComponent(name)
             try Data().write(to: url, options: .withoutOverwriting)
             let output = try FileHandle(forWritingTo: url)
             defer { try? output.close() }
@@ -203,6 +256,44 @@ extension ProjectStore {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         return SavedProject(folder: target, manifest: manifest)
+    }
+
+    func record(_ capture: TakeCapture, in project: SavedProject, start: UInt64,
+                songFrame: Int64) async throws -> SavedProject {
+        guard let song = project.manifest.tracks["vocals"],
+              songFrame >= 0, songFrame < song.frames else { throw PlaybackError(message: "녹음 위치를 확인하세요.") }
+        let directory = project.folder.appendingPathComponent("takes")
+        if project.manifest.schemaVersion == 1 && !fm.fileExists(atPath: directory.path) {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+        }
+        try checkPath(directory)
+        let id = UUID().uuidString
+        let temp = directory.appendingPathComponent("." + id + ".wav")
+        defer { try? fm.removeItem(at: temp) }
+        let limit = Int64((Double(song.frames - songFrame) * capture.rate / song.rate).rounded())
+        let offset = try await capture.write(to: temp, start: start, maxFrames: limit)
+        let audio = try AVAudioFile(forReading: temp)
+        let position = songFrame + Int64((Double(offset) * song.rate / capture.rate).rounded())
+        guard position < song.frames, audio.length > 0, audio.length <= Int64(UInt32.max) else {
+            throw PlaybackError(message: "테이크 길이를 확인하세요.")
+        }
+        let path = "takes/" + id + ".wav"
+        let take = try RecordedTake(sha256: hash(temp), path: path, rate: capture.rate,
+                                    frames: audio.length, startFrame: position, semitones: 0, speed: 1)
+        var saved = project
+        saved.practice.takes.append(take)
+        saved.practice.selectedPath = path
+        let target = project.folder.appendingPathComponent(path)
+        try Task.checkCancellation()
+        try fm.moveItem(at: temp, to: target)
+        do {
+            try Task.checkCancellation()
+            try Self.writePractice(saved)
+        } catch {
+            try? fm.removeItem(at: target)
+            throw error
+        }
+        return saved
     }
 
     func sourceKey(_ url: URL) async throws -> String { try hash(url) }
