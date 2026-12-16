@@ -3,6 +3,11 @@ import AVFoundation
 @main
 enum StemMixerTests {
     @MainActor static func main() async throws {
+        if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--package-test" {
+            try await checkPackage(mode: CommandLine.arguments[2], root: URL(fileURLWithPath: CommandLine.arguments[3]),
+                                   package: URL(fileURLWithPath: CommandLine.arguments[4]))
+            return
+        }
         if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--project-test" {
             try await checkProject(mode: CommandLine.arguments[2],
                                    root: URL(fileURLWithPath: CommandLine.arguments[3]),
@@ -31,6 +36,7 @@ enum StemMixerTests {
         precondition(SignalLevel(-100).segments == 0 && SignalLevel(-60).segments == 0)
         precondition(SignalLevel(-20).segments == 20 && SignalLevel(2).segments == 30)
         checkDevices()
+        try await checkMonitorBuffer()
         let session = PlayerSession()
         precondition(!session.monitoring && !session.playing)
         session.loadFolder(folder)

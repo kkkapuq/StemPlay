@@ -13,7 +13,23 @@ struct SavedTrack: Codable {
 }
 
 struct ProjectManifest: Codable {
+    struct Practice: Codable, Equatable {
+        var semitones = 0
+        var speed = 1.0
+        var takes: [Take] = []
+
+        struct Take: Codable, Equatable {
+            let path: String
+            let rate: Double
+            let frames: Int64
+            let startFrame: Int64
+            let semitones: Int
+            let speed: Double
+        }
+    }
+
     var schemaVersion = 1
+    var practice: Practice?
     let projectID: UUID
     let name: String
     let sourceHash: String
@@ -72,7 +88,19 @@ struct ProjectStore {
         let manifestURL = root.appendingPathComponent("project.json")
         try checkPath(manifestURL)
         let manifest = try JSONDecoder().decode(ProjectManifest.self, from: Data(contentsOf: manifestURL))
-        guard manifest.schemaVersion == 1 else { throw PlaybackError(message: "지원하지 않는 프로젝트 버전입니다.") }
+        let package = root.pathExtension.lowercased() == "stemplay"
+        switch manifest.schemaVersion {
+        case 1 where !package && manifest.practice == nil:
+            break
+        case 2 where package && manifest.practice == .init():
+            let takes = root.appendingPathComponent("takes")
+            try checkPath(takes)
+            guard try fm.contentsOfDirectory(atPath: takes.path).allSatisfy({ $0 == ".DS_Store" }) else {
+                throw PlaybackError(message: "녹음이 포함된 프로젝트는 아직 지원하지 않습니다.")
+            }
+        default:
+            throw PlaybackError(message: "지원하지 않는 프로젝트 버전 또는 연습 설정입니다.")
+        }
         guard Set(manifest.tracks.keys) == Set(Stem.allCases.map(\.rawValue)) else {
             throw PlaybackError(message: "6트랙 저장 정보가 불완전합니다.")
         }
@@ -130,6 +158,53 @@ struct ProjectStore {
 
 // File reads, copies and checksums run off the UI actor.
 extension ProjectStore {
+    func savePackage(_ source: SavedProject, to destination: URL) async throws -> SavedProject {
+        let parent = destination.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        let target = parent.appendingPathComponent(destination.lastPathComponent, isDirectory: true)
+        var relation = FileManager.URLRelationship.other
+        try fm.getRelationship(&relation, ofDirectoryAt: source.folder, toItemAt: parent)
+        guard target.pathExtension.lowercased() == "stemplay", relation == .other,
+              !parent.pathComponents.contains(where: { $0.lowercased().hasSuffix(".stemplay") }),
+              !fm.fileExists(atPath: target.path) else {
+            throw PlaybackError(message: "프로젝트 밖에 새 .stemplay 이름을 선택하세요. 기존 파일은 덮어쓰지 않습니다.")
+        }
+        try Task.checkCancellation()
+        let stage = parent.appendingPathComponent(".save-" + UUID().uuidString + ".stemplay", isDirectory: true)
+        try fm.createDirectory(at: stage, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: stage) }
+        var manifest = source.manifest
+        manifest.schemaVersion = 2
+        manifest.practice = .init()
+        let copy = SavedProject(folder: stage, manifest: manifest)
+        try fm.createDirectory(at: copy.stems, withIntermediateDirectories: false)
+        try fm.createDirectory(at: stage.appendingPathComponent("takes"), withIntermediateDirectories: false)
+        for stem in Stem.allCases {
+            try Task.checkCancellation()
+            let name = stem.rawValue + ".wav"
+            let original = source.stems.appendingPathComponent(name)
+            try checkPath(original)
+            let input = try FileHandle(forReadingFrom: original)
+            defer { try? input.close() }
+            let url = copy.stems.appendingPathComponent(name)
+            try Data().write(to: url, options: .withoutOverwriting)
+            let output = try FileHandle(forWritingTo: url)
+            defer { try? output.close() }
+            while let chunk = try input.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+                try Task.checkCancellation()
+                try output.write(contentsOf: chunk)
+            }
+            try output.synchronize()
+        }
+        try Self.write(copy)
+        _ = try open(stage)
+        try Task.checkCancellation()
+        // Publish only a verified sibling, without replacing a racing destination.
+        guard renamex_np(stage.path, target.path, UInt32(RENAME_EXCL)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return SavedProject(folder: target, manifest: manifest)
+    }
+
     func sourceKey(_ url: URL) async throws -> String { try hash(url) }
     func lookup(_ key: String) async throws -> SavedProject? { try cached(key) }
     func readProject(_ folder: URL) async throws -> SavedProject { try open(folder) }

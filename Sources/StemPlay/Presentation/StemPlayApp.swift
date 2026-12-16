@@ -12,6 +12,7 @@ struct StemPlayApp: App {
 }
 
 private struct PlayerView: View {
+    private let packageType = UTType(exportedAs: "local.stemplay.project", conformingTo: .package)
     @State private var session = PlayerSession()
 
     var body: some View {
@@ -35,6 +36,9 @@ private struct PlayerView: View {
                     Menu {
                         Button("원곡 열기…") { choose(project: false) }
                         Button("프로젝트 열기…") { choose(project: true) }
+                        Button("연습 프로젝트로 저장…") { savePackage() }
+                            .disabled(session.project == nil)
+                            .keyboardShortcut("s", modifiers: [.command, .shift])
                     } label: {
                         Label("원곡 열기…", systemImage: "folder")
                     } primaryAction: { choose(project: false) }
@@ -118,13 +122,14 @@ private struct PlayerView: View {
             NSApp.activate(ignoringOtherApps: true)
             if session.directory == nil, CommandLine.arguments.count == 2 {
                 let url = URL(fileURLWithPath: CommandLine.arguments[1])
-                if url.lastPathComponent == "project.json" { session.openProject(url) }
+                if url.pathExtension.lowercased() == "stemplay" || url.lastPathComponent == "project.json" { session.openProject(url) }
                 else if url.hasDirectoryPath { session.loadFolder(url) }
                 else { session.importSong(url) }
             }
         }
-        .onDisappear { session.cancelImport(); session.endMonitor(); session.stop(); session.flushSaves() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in session.flushSaves() }
+        .onOpenURL { session.openProject($0) }
+        .onDisappear { session.shutdown() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in session.shutdown() }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
             session.refreshDevice()
         }
@@ -149,11 +154,21 @@ private struct PlayerView: View {
         .labelsHidden().lineLimit(1)
     }
 
+    private func savePackage() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [packageType]
+        let name = (session.title as NSString).lastPathComponent as NSString
+        panel.nameFieldStringValue = name.deletingPathExtension + ".stemplay"
+        panel.message = "새 이름으로 저장합니다. 기존 프로젝트는 유지됩니다."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        session.savePackage(to: url)
+    }
+
     private func choose(project: Bool) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowedContentTypes = project ? [.json] : [.wav, .mp3]
+        panel.canChooseDirectories = project
+        panel.allowedContentTypes = project ? [.json, packageType, .folder] : [.wav, .mp3]
         if project { panel.directoryURL = session.store.root }
 
         panel.allowsMultipleSelection = false

@@ -161,7 +161,7 @@ final class PlayerSession {
                 defer { if resume && monitoring { play() } }
                 try mixer.configure(output: output, input: input)
                 try await Task.sleep(for: .milliseconds(150))
-                try mixer.enableMonitor(unit: unit, channel: inputChannel, gain: inputGain)
+                try await mixer.enableMonitor(unit: unit, channel: inputChannel, gain: inputGain)
                 monitoring = true
                 message = ""
             } catch is CancellationError {
@@ -176,9 +176,16 @@ final class PlayerSession {
         catch { endMonitor(); message = error.localizedDescription }
     }
 
+    func shutdown() {
+        cancelImport()
+        stop()
+        endMonitor()
+        flushSaves()
+    }
+
     func endMonitor() {
         monitorTask?.cancel()
-        let resume = monitoring && playing && mixer.route?.input != mixer.route?.output
+        let resume = monitoring && playing
         if resume { pause() }
         mixer.disableMonitor()
         monitoring = false
@@ -201,6 +208,28 @@ final class PlayerSession {
     func importSong(_ url: URL) { beginOpen(url, manifest: false) }
     func openProject(_ url: URL) { beginOpen(url, manifest: true) }
 
+    func savePackage(to destination: URL) {
+        guard opening == nil, let source = project else { return }
+        stop()
+        opening = destination
+        phase = "연습 프로젝트 저장 중…"
+        message = ""
+        importTask = Task {
+            defer { opening = nil; importTask = nil; cancelling = false }
+            do {
+                let saved = try await store.savePackage(source, to: destination)
+                guard !Task.isCancelled else { return }
+                try activate(saved)
+                message = "연습 프로젝트 저장 완료 · " + destination.lastPathComponent
+            } catch {
+                if Task.isCancelled { message = "저장을 취소했습니다." }
+                else if (error as? CocoaError)?.code == .fileWriteOutOfSpace || (error as? POSIXError)?.code == .ENOSPC {
+                    message = "디스크 공간이 부족합니다."
+                } else { message = "연습 프로젝트 저장 실패 · " + error.localizedDescription }
+            }
+        }
+    }
+
     private func beginOpen(_ url: URL, manifest: Bool) {
         guard opening == nil else { return }
         stop()
@@ -213,10 +242,13 @@ final class PlayerSession {
             do {
                 let saved: SavedProject
                 if manifest {
-                    guard url.lastPathComponent == "project.json" else {
-                        throw PlaybackError(message: "프로젝트 폴더의 project.json을 선택하세요.")
+                    if url.pathExtension.lowercased() == "stemplay" || url.hasDirectoryPath {
+                        saved = try await store.readProject(url)
+                    } else if url.lastPathComponent == "project.json" {
+                        saved = try await store.readProject(url.deletingLastPathComponent())
+                    } else {
+                        throw PlaybackError(message: ".stemplay 또는 project.json을 선택하세요.")
                     }
-                    saved = try await store.readProject(url.deletingLastPathComponent())
                 } else {
                     let key = try await store.sourceKey(url)
                     if let cached = try await store.lookup(key) {
@@ -226,26 +258,30 @@ final class PlayerSession {
                     }
                 }
                 try Task.checkCancellation()
-                try mixer.load(saved.stems)
-                endMonitor()
-                project = saved
-                directory = saved.stems
-                title = saved.manifest.name
-                length = mixer.length
-                sampleRate = mixer.sampleRate
-                mix = MixerState()
-                for stem in Stem.allCases {
-                    let track = saved.manifest.tracks[stem.rawValue]!
-                    mix.setVolume(track.volume, for: stem)
-                    mix.setMuted(track.mute, for: stem)
-                    mix.setSolo(track.solo, for: stem)
-                }
-                for stem in Stem.allCases { applyMix(for: stem) }
+                try activate(saved)
                 message = "저장된 프로젝트 · " + title
             } catch {
                 message = Task.isCancelled ? "열기를 취소했습니다." : error.localizedDescription
             }
         }
+    }
+
+    private func activate(_ saved: SavedProject) throws {
+        try mixer.load(saved.stems)
+        endMonitor()
+        project = saved
+        directory = saved.stems
+        title = saved.manifest.schemaVersion == 2 ? saved.folder.lastPathComponent : saved.manifest.name
+        length = mixer.length
+        sampleRate = mixer.sampleRate
+        mix = MixerState()
+        for stem in Stem.allCases {
+            let track = saved.manifest.tracks[stem.rawValue]!
+            mix.setVolume(track.volume, for: stem)
+            mix.setMuted(track.mute, for: stem)
+            mix.setSolo(track.solo, for: stem)
+        }
+        for stem in Stem.allCases { applyMix(for: stem) }
     }
 
     private func separateAndSave(_ source: URL, key: String) async throws -> SavedProject {

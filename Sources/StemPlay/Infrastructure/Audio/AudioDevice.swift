@@ -28,13 +28,13 @@ struct AudioDevice: Equatable, Identifiable {
         }
     }
 
-    private static func read<T: BitwiseCopyable>(_ id: AudioObjectID, _ key: UInt32, _ value: inout T) -> Bool {
+    static func read<T: BitwiseCopyable>(_ id: AudioObjectID, _ key: UInt32, _ value: inout T) -> Bool {
         var address = AudioObjectPropertyAddress(mSelector: key, mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
         var size = UInt32(MemoryLayout<T>.size)
         return AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value) == noErr
     }
 
-    private static func string(_ id: AudioObjectID, _ key: UInt32) -> String? {
+    static func string(_ id: AudioObjectID, _ key: UInt32) -> String? {
         var value: Unmanaged<CFString>?
         guard read(id, key, &value) else { return nil }
         return value?.takeRetainedValue() as String?
