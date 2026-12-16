@@ -42,9 +42,10 @@ private struct PlayerView: View {
                     } label: {
                         Label("원곡 열기…", systemImage: "folder")
                     } primaryAction: { choose(project: false) }
+                    .disabled(session.takeBusy)
                 }
             }
-            PlaybackControls(session: session)
+            PlaybackControls(session: session).disabled(session.takeBusy)
             Divider()
             Text("Stem Mixer").font(.title2.weight(.bold))
             VStack(spacing: 8) {
@@ -76,7 +77,7 @@ private struct PlayerView: View {
                     }.frame(minHeight: 28)
                 }
             }
-            .disabled(session.opening != nil)
+            .disabled(session.opening != nil || session.takeBusy)
             Divider()
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
@@ -95,6 +96,10 @@ private struct PlayerView: View {
                     if session.monitoring { session.endMonitor() } else { session.startMonitor() }
                 }.disabled(session.preparingOutput || session.monitorPending || session.inputDevice == nil || session.outputDevice == nil)
             }
+            .disabled(session.takeBusy)
+            if session.project != nil {
+                TakeControls(session: session)
+            }
             if session.monitoring {
                 InstrumentMeters(session: session)
             }
@@ -107,7 +112,7 @@ private struct PlayerView: View {
             Divider()
             HStack {
                 Label("출력 장치", systemImage: "speaker.wave.2")
-                devicePicker(input: false)
+                devicePicker(input: false).disabled(session.takeBusy)
             }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
@@ -127,7 +132,11 @@ private struct PlayerView: View {
                 else { session.importSong(url) }
             }
         }
-        .onOpenURL { session.openProject($0) }
+        .onOpenURL { url in
+            if url.pathExtension.lowercased() == "stemplay" || url.lastPathComponent == "project.json" {
+                session.openProject(url)
+            } else { session.importSong(url) }
+        }
         .onDisappear { session.shutdown() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in session.shutdown() }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
@@ -168,7 +177,7 @@ private struct PlayerView: View {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = project
-        panel.allowedContentTypes = project ? [.json, packageType, .folder] : [.wav, .mp3]
+        panel.allowedContentTypes = project ? [.json, packageType, .folder] : [.wav, .mp3, .mpeg4Audio, .mpeg4Movie]
         if project { panel.directoryURL = session.store.root }
 
         panel.allowsMultipleSelection = false

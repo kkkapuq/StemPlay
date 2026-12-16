@@ -22,14 +22,20 @@ final class PlayerSession {
     func flushSaves() { saves.sync {} }
 
     private func saveMix() {
-        guard var current = project else { return }
+        guard !takeBusy, var current = project else { return }
         current.manifest.update(mix)
         project = current
-        let snapshot = current
+        enqueueSave(current, practice: false)
+    }
+
+    private func enqueueSave(_ snapshot: SavedProject, practice: Bool) {
         saves.async { [weak self] in
-            do { try ProjectStore.write(snapshot) }
+            do {
+                if practice { try ProjectStore.writePractice(snapshot) }
+                else { try ProjectStore.write(snapshot) }
+            }
             catch {
-                Task { @MainActor in self?.message = "믹서 저장 실패 · " + error.localizedDescription }
+                Task { @MainActor in self?.message = (practice ? "테이크 선택 저장 실패 · " : "믹서 저장 실패 · ") + error.localizedDescription }
             }
         }
     }
@@ -108,6 +114,10 @@ final class PlayerSession {
     }
 
     private func resetRoute() {
+        if takeBusy {
+            recordTask?.cancel()
+            mixer.removeCapture()
+        }
         if playing { pause() }
         generation = UUID()
         preparingOutput = false
@@ -133,35 +143,114 @@ final class PlayerSession {
 
     func configurationChanged() {
         refreshDevice()
-        guard !preparingOutput, playing || monitoring else { return }
+        guard !preparingOutput, playing || monitoring || recording else { return }
         if mixer.engine.isRunning && mixer.routeMatches { return }
         resetRoute()
         message = "오디오 구성이 변경되었습니다. 장치를 확인하고 다시 시작하세요."
     }
 
+    var takes: [RecordedTake] { project?.practice.takes ?? [] }
+    private(set) var selectedTake: Int?
+    private var captureStart: Int64 = 0
+    private var capture: TakeCapture?
+    private var recordTask: Task<Void, Never>?
+    private(set) var recording = false
+    var takeBusy: Bool { recordTask != nil }
+
+    func selectTake(_ index: Int?) {
+        guard !takeBusy, opening == nil, var project else { return }
+        if let index, !takes.indices.contains(index) { return }
+        let resume = playing
+        if resume { pause() }
+        do {
+            try mixer.selectTake(index.map { takes[$0] }, folder: project.folder)
+            selectedTake = index
+            let path = index.map { takes[$0].path }
+            project.practice.selectedPath = path
+            self.project = project
+            enqueueSave(project, practice: true)
+            if resume { play() }
+        } catch { message = error.localizedDescription }
+    }
+
+    private func prepareInput(input: AudioDevice, output: AudioDevice, gain: Float) async throws {
+        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+            throw PlaybackError(message: "시스템 설정 → 개인정보 보호 및 보안 → 마이크에서 입력 권한을 허용하세요.")
+        }
+        try Task.checkCancellation()
+        let unit = try await InstrumentMonitor.makeUnit()
+        try Task.checkCancellation()
+        guard inputDevice == input, outputDevice == output else { throw CancellationError() }
+        try mixer.configure(output: output, input: input)
+        try await Task.sleep(for: .milliseconds(150))
+        try await mixer.enableMonitor(unit: unit, channel: inputChannel, gain: gain)
+    }
+
+    func startRecording() {
+        guard !takeBusy, !monitorPending, !preparingOutput, opening == nil,
+              let source = project else { return }
+        guard let input = inputDevice, let output = outputDevice else {
+            message = "입력 및 출력 장치를 확인하세요."
+            return
+        }
+        if playing { pause() }
+        if position == length { position = 0 }
+        let origin = position
+        captureStart = origin
+        let silent = !monitoring
+        message = "녹음 준비 중…"
+        recordTask = Task {
+            defer {
+                mixer.removeCapture()
+                capture = nil
+                recording = false
+                if silent { endMonitor() }
+                recordTask = nil
+            }
+            do {
+                // Serialize pending mixer autosaves before adding a take to the manifest.
+                await withCheckedContinuation { continuation in
+                    saves.async { continuation.resume() }
+                }
+                try Task.checkCancellation()
+                if silent { try await prepareInput(input: input, output: output, gain: 0) }
+                try Task.checkCancellation()
+                let stream = try mixer.capture(channel: inputChannel)
+                capture = stream
+                recording = true
+                try schedulePlayback()
+                message = "녹음 중 · 테이크 " + String(takes.count + 1)
+                let saved = try await store.record(stream, in: source, start: mixer.scheduledHost, songFrame: origin)
+                mixer.removeCapture()
+                project = saved
+                selectedTake = nil
+                try mixer.selectTake(takes.last, folder: saved.folder)
+                selectedTake = takes.indices.last
+                message = "테이크 " + String(takes.count) + " 저장 완료"
+            } catch {
+                if playing { halt(at: origin) }
+                message = Task.isCancelled ? "입력 변경으로 녹음을 중단했습니다." : "녹음 오류 · " + error.localizedDescription
+            }
+        }
+    }
+
+    func stopRecording() {
+        guard recording else { return }
+        halt(at: captureStart)
+    }
+
     func startMonitor() {
-        guard !preparingOutput, !monitorPending, !monitoring, let input = inputDevice, let output = outputDevice else {
+        guard !takeBusy, !preparingOutput, !monitorPending, !monitoring, let input = inputDevice, let output = outputDevice else {
             message = "입력 및 출력 장치를 확인하세요."
             return
         }
         monitorTask = Task { @MainActor in
             defer { monitorTask = nil }
-            let allowed = await AVCaptureDevice.requestAccess(for: .audio)
-            guard !Task.isCancelled else { return }
-            guard allowed else {
-                message = "시스템 설정 → 개인정보 보호 및 보안 → 마이크에서 입력 권한을 허용하세요."
-                return
-            }
             do {
-                let unit = try await InstrumentMonitor.makeUnit()
-                try Task.checkCancellation()
-                guard inputDevice == input, outputDevice == output else { return }
                 let resume = playing
                 if resume { pause() }
                 defer { if resume && monitoring { play() } }
-                try mixer.configure(output: output, input: input)
-                try await Task.sleep(for: .milliseconds(150))
-                try await mixer.enableMonitor(unit: unit, channel: inputChannel, gain: inputGain)
+                try await prepareInput(input: input, output: output, gain: inputGain)
                 monitoring = true
                 message = ""
             } catch is CancellationError {
@@ -177,6 +266,8 @@ final class PlayerSession {
     }
 
     func shutdown() {
+        recordTask?.cancel()
+        mixer.removeCapture()
         cancelImport()
         stop()
         endMonitor()
@@ -209,7 +300,7 @@ final class PlayerSession {
     func openProject(_ url: URL) { beginOpen(url, manifest: true) }
 
     func savePackage(to destination: URL) {
-        guard opening == nil, let source = project else { return }
+        guard !takeBusy, opening == nil, let source = project else { return }
         stop()
         opening = destination
         phase = "연습 프로젝트 저장 중…"
@@ -231,7 +322,7 @@ final class PlayerSession {
     }
 
     private func beginOpen(_ url: URL, manifest: Bool) {
-        guard opening == nil else { return }
+        guard !takeBusy, opening == nil else { return }
         stop()
         flushSaves()
         opening = url
@@ -259,7 +350,7 @@ final class PlayerSession {
                 }
                 try Task.checkCancellation()
                 try activate(saved)
-                message = "저장된 프로젝트 · " + title
+                message = saved.manifest.schemaVersion == 1 ? "연주 녹음 가능 · 앱에 자동 저장" : "프로젝트 · " + title
             } catch {
                 message = Task.isCancelled ? "열기를 취소했습니다." : error.localizedDescription
             }
@@ -269,6 +360,9 @@ final class PlayerSession {
     private func activate(_ saved: SavedProject) throws {
         try mixer.load(saved.stems)
         endMonitor()
+        let practice = saved.practice
+        selectedTake = practice.selection
+        try mixer.selectTake(selectedTake.map { practice.takes[$0] }, folder: saved.folder)
         project = saved
         directory = saved.stems
         title = saved.manifest.schemaVersion == 2 ? saved.folder.lastPathComponent : saved.manifest.name
@@ -291,14 +385,24 @@ final class PlayerSession {
         let copy = stage.appendingPathComponent("source").appendingPathExtension(source.pathExtension)
         try await store.snapshot(source, to: copy, expected: key)
         try Task.checkCancellation()
+        let input: URL
+        if ["mp4", "m4a"].contains(source.pathExtension.lowercased()) {
+            phase = "오디오 트랙 추출 중…"
+            input = stage.appendingPathComponent("audio.wav")
+            try await MediaAudio.extract(copy, to: input)
+            try FileManager.default.removeItem(at: copy)
+            try Task.checkCancellation()
+        } else {
+            input = copy
+        }
         phase = "6트랙으로 분리 중…"
         let _: URL = try await withCheckedThrowingContinuation { continuation in
-            do { try separator.start(copy, job: stage) { continuation.resume(with: $0) } }
+            do { try separator.start(input, job: stage) { continuation.resume(with: $0) } }
             catch { continuation.resume(throwing: error) }
         }
         try Task.checkCancellation()
-        phase = "프로젝트 저장 중…"
-        try FileManager.default.removeItem(at: copy)
+        phase = "분리 결과 자동 저장 중…"
+        try FileManager.default.removeItem(at: input)
         return try await store.commit(stage: stage, source: source, key: key)
     }
 
@@ -326,7 +430,7 @@ final class PlayerSession {
     }
 
     func seek(to frame: Int64) {
-        guard length > 0, opening == nil else { return }
+        guard !takeBusy, length > 0, opening == nil else { return }
         position = min(length, max(0, frame))
         if position == length { halt(at: length) }
         else if playing && !preparingOutput { play() }
@@ -335,6 +439,11 @@ final class PlayerSession {
     func stop() { halt(at: 0) }
 
     private func halt(at frame: Int64) {
+        if recording {
+            capture?.finish(at: mach_absolute_time())
+            recording = false
+            message = "테이크 저장 중…"
+        }
         preparingOutput = false
         position = frame
         generation = UUID()
@@ -343,7 +452,7 @@ final class PlayerSession {
     }
 
     func play() {
-        guard length > 0, opening == nil, !monitorPending || monitoring || playing else { return }
+        guard !takeBusy, length > 0, opening == nil, !monitorPending || monitoring || playing else { return }
         if position == length { position = 0 }
         let id = UUID()
         generation = id
@@ -370,17 +479,23 @@ final class PlayerSession {
                     return
                 }
             }
-            try mixer.play(from: position) { [weak self] in
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.generation == id else { return }
-                    self.halt(at: self.length)
-                }
-            }
-            playing = true
-            message = ""
+            try schedulePlayback()
         } catch {
             stop()
             message = error.localizedDescription
         }
+    }
+
+    private func schedulePlayback() throws {
+        let id = UUID()
+        generation = id
+        try mixer.play(from: position) { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == id else { return }
+                self.halt(at: self.length)
+            }
+        }
+        playing = true
+        message = ""
     }
 }

@@ -9,9 +9,52 @@ final class StemMixer {
 
     private(set) var monitor: InstrumentMonitor?
 
+    private let takeNode = AVAudioPlayerNode()
+    private var takeFile: AVAudioFile?
+    private var takeStart: Int64 = 0
+    private(set) var scheduledHost: UInt64 = 0
+    private var tapping = false
+
+    func selectTake(_ take: RecordedTake?, folder: URL) throws {
+        let file = try take.map { try AVAudioFile(forReading: folder.appendingPathComponent($0.path)) }
+        if takeFile != nil { takeNode.stop() }
+        if file?.processingFormat != takeFile?.processingFormat {
+            if takeFile != nil { engine.disconnectNodeOutput(takeNode) }
+            if let file {
+                engine.connect(takeNode, to: engine.mainMixerNode, format: file.processingFormat)
+            }
+        }
+        takeFile = file
+        takeStart = take?.startFrame ?? 0
+    }
+
+    func capture(channel: Int) throws -> TakeCapture {
+        let node = engine.inputNode
+        let format = node.outputFormat(forBus: 0)
+        let index = (route?.inputOffset ?? 0) + channel - 1
+        guard !tapping, routeMatches, engine.isRunning, monitor != nil, index >= 0,
+              index < format.channelCount, format.sampleRate > 0,
+              format.commonFormat == .pcmFormatFloat32, !format.isInterleaved else {
+            throw PlaybackError(message: "녹음 입력 형식을 확인하세요.")
+        }
+        let capture = TakeCapture(rate: format.sampleRate, channel: index)
+        node.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, time in
+            capture.push(buffer, at: time)
+        }
+        tapping = true
+        return capture
+    }
+
+    func removeCapture() {
+        guard tapping else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        tapping = false
+    }
+
     private let backingGain: Float = 0.25
 
     init() {
+        engine.attach(takeNode)
         for stem in Stem.allCases {
             let node = AVAudioPlayerNode()
             node.volume = backingGain
@@ -23,6 +66,7 @@ final class StemMixer {
     func load(_ directory: URL) throws {
         let loaded = try StemFiles.open(directory)
         stop()
+        try selectTake(nil, folder: directory)
         files = loaded
         for (stem, file) in files {
             let node = nodes[stem]!
@@ -58,6 +102,7 @@ final class StemMixer {
     func play(from frame: Int64 = 0, completion: @escaping () -> Void) throws {
         guard files.count == Stem.allCases.count else { throw PlaybackError(message: "스템 폴더를 선택하세요.") }
         guard frame >= 0, frame < length else { throw PlaybackError(message: "재생 위치를 확인하세요.") }
+        if takeFile != nil { takeNode.stop() }
         nodes.values.forEach { $0.stop() }
         segmentStart = frame
         if !engine.isRunning { try engine.start() }
@@ -74,6 +119,18 @@ final class StemMixer {
                 offset += Int64(count)
             }
         }
+        var playTake = false
+        if let file = takeFile, !tapping {
+            let rate = file.processingFormat.sampleRate
+            let delta = Int64((Double(frame - takeStart) * rate / sampleRate).rounded())
+            let offset = max(0, delta)
+            if offset < file.length {
+                let delay = AVAudioTime(sampleTime: max(0, -delta), atRate: rate)
+                takeNode.scheduleSegment(file, startingFrame: offset, frameCount: UInt32(file.length - offset),
+                                         at: delay, completionHandler: nil)
+                playTake = true
+            }
+        }
         let start: AVAudioTime
         if engine.isInManualRenderingMode {
             manualStart = engine.manualRenderingSampleTime
@@ -81,10 +138,13 @@ final class StemMixer {
         } else {
             start = AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.15))
         }
+        scheduledHost = start.hostTime
         for node in nodes.values { node.play(at: start) }
+        if playTake { takeNode.play(at: start) }
     }
 
     func stop() {
+        if takeFile != nil { takeNode.stop() }
         nodes.values.forEach { $0.stop() }
         if monitor == nil { engine.stop() }
     }

@@ -14,16 +14,23 @@ FLAGS += -vfsoverlay $(OVERLAY) -Xcc -ivfsoverlay -Xcc $(OVERLAY)
 endif
 endif
 
-.PHONY: build run test
-build: .build/StemPlay.app/Contents/MacOS/StemPlay
+BUNDLE = .build/StemPlay.app
+BINARY = $(BUNDLE)/Contents/MacOS/StemPlay
 
-.build/StemPlay.app/Contents/MacOS/StemPlay: .build/StemPlay Resources/Info.plist
+.PHONY: build run test
+build: $(BINARY)
+	codesign --verify --strict $(BUNDLE)
+
+$(BINARY): .build/StemPlay Resources/Info.plist Makefile
 	@mkdir -p $(@D)
-	cp Resources/Info.plist .build/StemPlay.app/Contents/Info.plist
-	cp $< $@
+	cp Resources/Info.plist $(BUNDLE)/Contents/Info.plist
+	# Replace the inode so macOS cannot reuse a previous executable's cached signature.
+	cp $< $@.new
+	mv -f $@.new $@
+	codesign --force --sign - $(BUNDLE)
 
 run: build
-	.build/StemPlay.app/Contents/MacOS/StemPlay
+	$(BINARY)
 
 test: .build/StemMixerTests
 	.build/StemMixerTests
