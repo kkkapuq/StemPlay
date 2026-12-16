@@ -20,6 +20,12 @@ extension StemMixerTests {
             if mode == "cancel" { session.cancelImport() }
         }
         try await waitForOpen()
+        if mode == "import-full" {
+            precondition(session.project == nil && session.message.hasPrefix("분리 실패"))
+            precondition(session.message.contains("디스크 공간이 부족합니다."), session.message)
+            print("PASS:", session.message)
+            return
+        }
         if mode == "damaged" || mode == "cancel" || mode == "miss" {
             precondition(session.project == nil && !session.message.isEmpty)
             print("PASS:", mode, session.message)

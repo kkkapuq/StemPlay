@@ -10,7 +10,8 @@ import tempfile
 def check(work):
     binary = Path(".build/StemMixerTests").resolve()
     library = work / "library"
-    subprocess.run([binary, "--project-test", "create", library, ".build/m03/mix.wav"], check=True)
+    fixture = Path(".build/m03/mix.wav")
+    subprocess.run([binary, "--project-test", "create", library, fixture], check=True)
     original, = library.iterdir()
     image = work / "test.dmg"
     mount = work / "volume"
@@ -23,6 +24,18 @@ def check(work):
         project = mount / "project"
         shutil.copytree(original, project)
         manifest = project / "project.json"
+        new_song = work / "new.wav"
+        shutil.copyfile(fixture, new_song)
+        # Trailing bytes change the cache key while preserving the WAV audio.
+        with new_song.open("ab") as stream:
+            stream.write(b"disk-full import")
+        free = shutil.disk_usage(mount).free
+        stem_bytes = sum(path.stat().st_size for path in (project / "stems").glob("*.wav"))
+        assert new_song.stat().st_size < free < stem_bytes
+        subprocess.run([binary, "--project-test", "import-full", mount, new_song], check=True)
+        assert list(mount.glob(".import-*")) == []
+        assert [path for path in mount.iterdir() if (path / "project.json").is_file()] == [project]
+        assert manifest.read_bytes() == (original / "project.json").read_bytes()
         filler = mount / "filler"
         with filler.open("xb", buffering=0) as stream:
             for size in (1024 * 1024, 4096, 1):
