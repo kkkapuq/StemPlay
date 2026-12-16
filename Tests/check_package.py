@@ -48,6 +48,10 @@ with tempfile.TemporaryDirectory() as tmp:
             subprocess.run(["hdiutil", "detach", mount], check=True)
     assert manifest.read_bytes() == original
     run("open")
+    manifest.write_text(json.dumps(dict(json.loads(original), masterVolume=1.1)))
+    run("damaged")
+    manifest.write_text(json.dumps(dict(json.loads(original), monitorVolume=-0.1)))
+    run("damaged")
     manifest.write_text(json.dumps(dict(json.loads(original), schemaVersion=99)))
     run("damaged")
     manifest.write_bytes(original)

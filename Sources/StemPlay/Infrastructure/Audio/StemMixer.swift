@@ -26,6 +26,7 @@ final class StemMixer {
         }
         takeFile = file
         takeStart = take?.startFrame ?? 0
+        if let take { setTakeVolume(take.playbackVolume ?? 1) }
     }
 
     func capture(channel: Int) throws -> TakeCapture {
@@ -79,9 +80,14 @@ final class StemMixer {
         nodes[stem]?.volume = muted ? 0 : value * backingGain
     }
 
+    func setTakeVolume(_ value: Float) {
+        takeNode.volume = value
+    }
+
     var length: Int64 { files[.vocals]?.length ?? 0 }
     var sampleRate: Double { files[.vocals]?.processingFormat.sampleRate ?? 0 }
     private var segmentStart: Int64 = 0
+    private var segmentEnd: Int64 = 0
     private var manualStart: Int64 = 0
 
     var currentFrame: Int64 {
@@ -96,22 +102,24 @@ final class StemMixer {
         } else {
             return segmentStart
         }
-        return min(length, segmentStart + max(0, elapsed))
+        return min(segmentEnd, segmentStart + max(0, elapsed))
     }
 
-    func play(from frame: Int64 = 0, completion: @escaping () -> Void) throws {
+    func play(from frame: Int64 = 0, recordingUntil end: Int64? = nil, completion: @escaping () -> Void) throws {
         guard files.count == Stem.allCases.count else { throw PlaybackError(message: "스템 폴더를 선택하세요.") }
-        guard frame >= 0, frame < length else { throw PlaybackError(message: "재생 위치를 확인하세요.") }
+        let limit = end ?? length
+        guard frame >= 0, frame < limit, limit <= length else { throw PlaybackError(message: "재생 위치를 확인하세요.") }
         if takeFile != nil { takeNode.stop() }
         nodes.values.forEach { $0.stop() }
         segmentStart = frame
+        segmentEnd = limit
         if !engine.isRunning { try engine.start() }
         if route != nil && !routeMatches { throw PlaybackError(message: "출력 장치를 다시 선택하세요.") }
         for (stem, file) in files {
             var offset = frame
-            while offset < length {
-                let count = AVAudioFrameCount(min(length - offset, Int64(UInt32.max)))
-                let last = offset + Int64(count) == length
+            while offset < limit {
+                let count = AVAudioFrameCount(min(limit - offset, Int64(UInt32.max)))
+                let last = offset + Int64(count) == limit
                 nodes[stem]!.scheduleSegment(file, startingFrame: offset, frameCount: count,
                                              at: nil, completionCallbackType: engine.isInManualRenderingMode ? .dataRendered : .dataPlayedBack) { _ in
                     if last && stem == .vocals { completion() }
@@ -120,7 +128,7 @@ final class StemMixer {
             }
         }
         var playTake = false
-        if let file = takeFile, !tapping {
+        if let file = takeFile, end == nil {
             let rate = file.processingFormat.sampleRate
             let delta = Int64((Double(frame - takeStart) * rate / sampleRate).rounded())
             let offset = max(0, delta)
@@ -151,7 +159,7 @@ final class StemMixer {
 
     private var buffer: MonitorBuffer?
 
-    @MainActor func enableMonitor(unit: AVAudioUnit, channel: Int, gain: Float) async throws {
+    @MainActor func enableMonitor(unit: AVAudioUnit, channel: Int) async throws {
         guard let route, let source = route.input, routeMatches,
               channel > 0, channel <= source.inputs else {
             throw PlaybackError(message: "입력 장치와 채널을 확인하세요.")
@@ -176,7 +184,8 @@ final class StemMixer {
         do {
             matrix.enableMeter()
             engine.prepare()
-            try matrix.route(channel: channel, gain: 0)
+            // Open muted. Recording without monitoring must never enable the live path.
+            try matrix.route(channel: channel, gain: 0, outputVolume: 0)
             do {
                 try engine.start()
             } catch {
@@ -187,7 +196,6 @@ final class StemMixer {
             }
             guard routeMatches else { throw PlaybackError(message: "오디오 장치가 변경되었습니다.") }
             device.logRunning()
-            try matrix.route(channel: channel, gain: gain)
         } catch {
             engine.stop()
             disableMonitor()

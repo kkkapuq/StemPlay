@@ -41,8 +41,11 @@ enum StemMixerTests {
         precondition(SignalLevel(-100).segments == 0 && SignalLevel(-60).segments == 0)
         precondition(SignalLevel(-20).segments == 20 && SignalLevel(2).segments == 30)
         checkDevices()
+        checkMasterVolume()
         try await checkMonitorBuffer()
         try await checkTakes(folder)
+        try await checkTimeline(folder)
+        try await checkTenSeconds(folder)
         let session = PlayerSession()
         precondition(!session.monitoring && !session.playing)
         session.loadFolder(folder)
@@ -104,9 +107,32 @@ enum StemMixerTests {
         solo.stop()
         print("PASS: single and multiple Solo, mute priority, seek and mix restoration")
         try await checkTransport(folder, format)
-        try await checkInputRouting()
+        try await checkInputRouting(folder)
         if CommandLine.arguments.contains("--long") { try await checkLongPlayback(folder) }
         print("PASS: six aligned stems, independent track gains and mutes")
+    }
+
+    @MainActor static func checkMasterVolume() {
+        let session = PlayerSession()
+        let levels: [Float] = [0.85, 1, 0.8, 0.75, 0.65, 0.9]
+        for (stem, level) in zip(Stem.allCases, levels) { session.setVolume(level, for: stem) }
+        session.setMuted(true, for: .bass)
+        session.setSolo(true, for: .drums)
+        session.setMasterVolume(0.8)
+        let linked = Stem.allCases.map { Int((session.mix.linkedVolume(for: $0) * 100).rounded()) }
+        precondition(linked == [68, 80, 64, 60, 52, 72])
+        session.setMasterVolume(0)
+        session.setLinkedVolume(0.2, for: .piano)
+        precondition(Stem.allCases.allSatisfy { session.mix.linkedVolume(for: $0) == 0 })
+        session.setMasterVolume(1)
+        precondition(Stem.allCases.map { session.mix.linkedVolume(for: $0) } == levels)
+        session.setMasterVolume(0.5)
+        session.setLinkedVolume(0.125, for: .piano)
+        session.setLinkedVolume(0.9, for: .vocals)
+        precondition(session.mix.volume(for: .piano) == 0.25 && session.mix.linkedVolume(for: .vocals) == 0.5)
+        precondition(session.mix.volume(for: .other) == 0.9 && session.inputGain == 0.5)
+        precondition(session.mix.muted == [.bass] && session.mix.soloed == [.drums])
+        print("PASS: Master 80% linked levels, zero, restoration, independent edit, Mute and Solo")
     }
 
     @MainActor static func checkDevices() {
@@ -226,24 +252,27 @@ enum StemMixerTests {
         print("PASS: 10 minutes, 20 seeks, six identical signals, exact impulse alignment and natural end")
     }
 
-    static func checkInputRouting() async throws {
-        let engine = AVAudioEngine()
+    @MainActor static func checkInputRouting(_ folder: URL) async throws {
+        let mixer = StemMixer()
+        let engine = mixer.engine
         let input = AVAudioPlayerNode()
         let backing = AVAudioPlayerNode()
         let matrix = try await InstrumentMonitor.makeUnit()
         let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | 4)!
-        let four = AVAudioFormat(standardFormatWithSampleRate: 44100, channelLayout: layout)
-        let stereo = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
+        let four = AVAudioFormat(standardFormatWithSampleRate: 48000, channelLayout: layout)
+        let stereo = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
         try engine.enableManualRenderingMode(.offline, format: stereo, maximumFrameCount: 512)
+        let session = PlayerSession(mixer: mixer)
+        session.loadFolder(folder)
         for node in [input, backing, matrix] as [AVAudioNode] { engine.attach(node) }
         engine.connect(input, to: matrix, format: four)
         engine.connect(matrix, to: engine.mainMixerNode, format: stereo)
         engine.connect(backing, to: engine.mainMixerNode, format: stereo)
         func schedule(_ player: AVAudioPlayerNode, _ format: AVAudioFormat, _ values: [Float]) {
-            let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192)!
+            let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 32768)!
             b.frameLength = b.frameCapacity
             for (channel, value) in values.enumerated() {
-                b.floatChannelData![channel].update(repeating: value, count: 8192)
+                b.floatChannelData![channel].update(repeating: value, count: Int(b.frameLength))
             }
             player.scheduleBuffer(b)
         }
@@ -261,7 +290,8 @@ enum StemMixerTests {
         let output = AVAudioPCMBuffer(pcmFormat: stereo, frameCapacity: 512)!
         for (channel, gain, expected) in [(1, Float(0.5), Float(0.05)), (2, 0.5, 0.1), (2, 0, 0)] {
             if channel != 1 { try route.route(channel: channel, gain: gain) }
-            for _ in 0..<2 {
+            // Allow the matrix and player volume ramps to settle.
+            for _ in 0..<4 {
                 let status = try engine.renderOffline(512, to: output)
                 precondition(status == .success)
             }
@@ -282,6 +312,36 @@ enum StemMixerTests {
             precondition(status == .success)
         }
         precondition(abs(output.floatChannelData![0][511] - 0.16) < 0.0001, "shifted mix: \(output.floatChannelData![0][511])")
+        // The six stems contain clicks. The extra stereo reference and synthetic
+        // live input share the final mixer but must not follow the backing Master.
+        session.play()
+        func verify(master: Float, monitor: Float) throws {
+            session.setMasterVolume(master)
+            try shifted.route(channel: 1, gain: 0.5, outputVolume: monitor)
+            // Allow the matrix and player volume ramps to settle.
+            for _ in 0..<4 {
+                let status = try engine.renderOffline(512, to: output)
+                precondition(status == .success)
+            }
+            for side in 0..<2 {
+                let reference = Float(side + 1) * 0.01
+                for frame in 0..<512 {
+                    let phase = frame % 256
+                    let stem: Float = phase <= 80 && phase % 16 == 0 ? 0.125 * master : 0
+                    let expected = reference + 0.15 * monitor + stem
+                    let actual = output.floatChannelData![side][frame]
+                    precondition(abs(actual - expected) < 0.0001, "independent monitor at \(frame): \(actual) vs \(expected)")
+                }
+            }
+        }
+        try verify(master: 1, monitor: 1)
+        try verify(master: 0.5, monitor: 1)
+        try verify(master: 0, monitor: 1)
+        session.seek(to: 0)
+        try verify(master: 0, monitor: 0.25)
+        try verify(master: 1, monitor: 0)
+        try verify(master: 1, monitor: 1)
+        print("PASS: six-stem Master, live output and stereo reference remain independent")
         // Allow the native average-power meters to decay after the buffers end.
         for _ in 0..<192 {
             let status = try engine.renderOffline(512, to: output)

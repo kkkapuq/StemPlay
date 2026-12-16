@@ -41,10 +41,13 @@ struct HALBufferDevice: BufferDevice {
         return connected && AudioObjectSetPropertyData(id, &address, 0, nil, UInt32(MemoryLayout<UInt32>.size), &frames) == noErr
     }
 
-    func logRunning() {
+    var nominalRate: Double? {
         var rate = 0.0
-        let known = AudioDevice.read(id, kAudioDevicePropertyNominalSampleRate, &rate)
-        NSLog("StemPlay monitor device=\(id) Hz=\(known ? String(rate) : "unknown") frames=\(frames.map(String.init) ?? "unknown")")
+        return connected && AudioDevice.read(id, kAudioDevicePropertyNominalSampleRate, &rate) && rate > 0 ? rate : nil
+    }
+
+    func logRunning() {
+        NSLog("StemPlay monitor device=\(id) Hz=\(nominalRate.map { String($0) } ?? "unknown") frames=\(frames.map(String.init) ?? "unknown")")
     }
 }
 

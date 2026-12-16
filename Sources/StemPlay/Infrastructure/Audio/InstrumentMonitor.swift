@@ -44,7 +44,7 @@ final class InstrumentMonitor {
         return status == noErr && db.isFinite ? db : nil
     }
 
-    func route(channel: Int, gain: Float) throws {
+    func route(channel: Int, gain: Float, outputVolume: Float = 1) throws {
         guard channel > 0, channel + offset <= channels else { throw PlaybackError(message: "입력 채널을 확인하세요.") }
         func volume(_ scope: AudioUnitScope, _ element: AudioUnitElement, _ value: Float) throws {
             let status = AudioUnitSetParameter(unit.audioUnit, kMatrixMixerParam_Volume, scope, element, value, 0)
@@ -52,7 +52,7 @@ final class InstrumentMonitor {
         }
         try volume(kAudioUnitScope_Global, UInt32.max, 1)
         for side: UInt32 in 0..<2 {
-            try volume(kAudioUnitScope_Output, side, 1)
+            try volume(kAudioUnitScope_Output, side, outputVolume)
         }
         for index in 0..<channels {
             let source = UInt32(index)

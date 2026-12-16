@@ -6,7 +6,7 @@ struct StemPlayApp: App {
     init() { NSApplication.shared.setActivationPolicy(.regular) }
     var body: some Scene {
         Window("StemPlay", id: "player") { PlayerView() }
-            .defaultSize(width: 720, height: 670)
+            .defaultSize(width: 1080, height: 760)
             .windowResizability(.contentMinSize)
     }
 }
@@ -16,7 +16,7 @@ private struct PlayerView: View {
     @State private var session = PlayerSession()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 Image(systemName: "music.note")
                     .font(.title2).frame(width: 48, height: 48)
@@ -25,10 +25,16 @@ private struct PlayerView: View {
                     Text(session.opening?.lastPathComponent ?? session.title)
                         .font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
                     Text(session.opening != nil ? (session.cancelling ? "취소 중…" : session.phase) : session.directory == nil ? "원곡을 열어 연습을 시작하세요" :
-                            (session.playing ? "6 stems · 재생 중" : session.paused ? "6 stems · 일시정지" : "6 stems · 재생 준비"))
+                            (session.recording ? "6 stems · 녹음 중" : session.playing ? "6 stems · 재생 중" :
+                                session.paused ? "6 stems · 일시정지" : "6 stems · 재생 준비"))
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()
+                if !session.message.isEmpty {
+                    Text(session.message).font(.subheadline).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing).lineLimit(2)
+                        .frame(maxWidth: 340, alignment: .trailing).help(session.message)
+                }
                 if session.opening != nil {
                     ProgressView().controlSize(.small)
                     Button("취소") { session.cancelImport() }.disabled(session.cancelling)
@@ -45,82 +51,64 @@ private struct PlayerView: View {
                     .disabled(session.takeBusy)
                 }
             }
-            PlaybackControls(session: session).disabled(session.takeBusy)
+            TrackTimeline(session: session)
+            PlaybackControls(session: session)
             Divider()
-            Text("Stem Mixer").font(.title2.weight(.bold))
-            VStack(spacing: 8) {
-                ForEach(Stem.allCases, id: \.self) { stem in
-                    HStack(spacing: 10) {
-                        Circle().fill(stem.trackColor).frame(width: 10, height: 10)
-                        Text(stem.rawValue.capitalized).frame(width: 52, alignment: .leading)
-                        Slider(value: Binding(get: { session.mix.volume(for: stem) }, set: { value in
-                            session.setVolume(value, for: stem)
-                        }), in: 0...1)
-                        .tint(.gray)
-                        .accessibilityLabel(stem.rawValue + " 볼륨")
-                        Text(session.mix.volume(for: stem).formatted(.percent.precision(.fractionLength(0))))
-                            .monospacedDigit().frame(width: 48, alignment: .trailing)
-                        Toggle("M", isOn: Binding(get: { session.mix.muted.contains(stem) }, set: { enabled in
-                            session.setMuted(enabled, for: stem)
-                        }))
-                        .toggleStyle(.button).tint(stem.trackColor)
-                        .accessibilityLabel(stem.rawValue + " 음소거")
-                        .help(stem.rawValue.capitalized + " 음소거")
-                        .frame(width: 40)
-                        Toggle("S", isOn: Binding(get: { session.mix.soloed.contains(stem) }, set: { enabled in
-                            session.setSolo(enabled, for: stem)
-                        }))
-                        .toggleStyle(.button).tint(stem.trackColor)
-                        .accessibilityLabel(stem.rawValue + " 솔로")
-                        .help(stem.rawValue.capitalized + " 솔로 · 여러 트랙 선택 가능, 음소거 우선")
-                        .frame(width: 40)
-                    }.frame(minHeight: 28)
-                }
-            }
-            .disabled(session.opening != nil || session.takeBusy)
-            Divider()
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("악기 입력").font(.headline)
-                    devicePicker(input: true)
-                }
-                Spacer()
+            HStack(spacing: 12) {
+                Label("악기 입력", systemImage: "guitars").font(.headline)
+                devicePicker(input: true)
                 Picker("채널", selection: $session.inputChannel) {
                     if let device = session.inputDevice {
                         ForEach(1...device.inputs, id: \.self) { index in
                             Text("Input " + String(index)).tag(index)
                         }
                     } else { Text("없음").tag(1) }
-                }.fixedSize().disabled(session.inputDevice == nil).onChange(of: session.inputChannel) { session.updateInput() }
-                Button(session.monitoring ? "● Monitor ON" : "Monitor OFF") {
+                }
+                .labelsHidden().frame(width: 105).disabled(session.inputDevice == nil)
+                .onChange(of: session.inputChannel) { session.updateInput() }
+                TakeControls(session: session)
+                Spacer(minLength: 0)
+                Button {
                     if session.monitoring { session.endMonitor() } else { session.startMonitor() }
-                }.disabled(session.preparingOutput || session.monitorPending || session.inputDevice == nil || session.outputDevice == nil)
+                } label: {
+                    Label(session.monitoring ? "Monitor ON" : "Monitor OFF", systemImage: "headphones")
+                        .frame(width: 114)
+                }
+                .tint(session.monitoring ? .blue : .gray)
+                .disabled(session.preparingOutput || session.monitorPending || session.inputDevice == nil || session.outputDevice == nil)
             }
             .disabled(session.takeBusy)
-            if session.project != nil {
-                TakeControls(session: session)
+            HStack(spacing: 12) {
+                Text("Gain")
+                Slider(value: $session.inputGain, in: 0...1)
+                    .accessibilityLabel("입력 Gain")
+                    .onChange(of: session.inputGain) { session.updateInput() }
+                Text(session.inputGain.formatted(.percent.precision(.fractionLength(0))))
+                    .monospacedDigit().frame(width: 44, alignment: .trailing)
+                Divider().frame(height: 18)
+                Text("악기 출력").fixedSize()
+                VolumeSlider(level: session.mix.monitorVolume, set: session.setMonitorVolume)
+                    .accessibilityLabel("악기 모니터 출력 볼륨")
+                    .help("Monitor ON일 때 직접 듣는 악기 소리만 조절합니다. 녹음에는 영향을 주지 않습니다.")
+                    .disabled(session.opening != nil)
+                Text(session.mix.monitorVolume.formatted(.percent.precision(.fractionLength(0))))
+                    .monospacedDigit().frame(width: 44, alignment: .trailing)
+                InstrumentMeters(session: session).frame(minWidth: 200, maxWidth: 290)
             }
-            if session.monitoring {
-                InstrumentMeters(session: session)
-            }
-            HStack {
-                Text("입력 Gain")
-                Slider(value: $session.inputGain, in: 0...1).onChange(of: session.inputGain) { session.updateInput() }
-                Text(session.inputGain.formatted(.percent.precision(.fractionLength(0)))).monospacedDigit()
-            }
-            Spacer(minLength: 0)
             Divider()
-            HStack {
+            HStack(spacing: 12) {
                 Label("출력 장치", systemImage: "speaker.wave.2")
-                devicePicker(input: false).disabled(session.takeBusy)
+                devicePicker(input: false).disabled(session.takeBusy).frame(maxWidth: 235, alignment: .leading)
+                if let info = session.routeInfo {
+                    Text(info).font(.subheadline).foregroundStyle(.secondary).monospacedDigit().fixedSize()
+                }
+                Divider().frame(height: 18)
+                MasterVolumeControl(session: session)
             }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
-            if !session.message.isEmpty { Text(session.message).foregroundStyle(.secondary) }
+            .frame(height: 34)
         }
-        .padding(24)
-        .frame(minWidth: 540, minHeight: 600)
+        .padding(.horizontal, 20).padding(.vertical, 12)
+        .frame(minWidth: 820, minHeight: 660)
         .background(Color(red: 0.15, green: 0.15, blue: 0.17))
         .preferredColorScheme(.dark)
         .onAppear {
@@ -186,7 +174,61 @@ private struct PlayerView: View {
     }
 }
 
-private extension Stem {
+struct VolumeSlider: View {
+    let level: Float
+    let set: (Float) -> Void
+    var color: Color = .blue
+    var inTrack = false
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        // Keep native dragging, keyboard and VoiceOver behavior. Use the stored
+        // level for both the thumb and fill, including after a take switch.
+        Slider(value: Binding(get: { level }, set: set), in: 0...1)
+            .controlSize(inTrack ? .small : .regular)
+            .overlay {
+                GeometryReader { geometry in
+                    let diameter: CGFloat = inTrack ? 14 : 18
+                    let x = max(0, geometry.size.width - diameter - 2) * CGFloat(level)
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(.white.opacity(0.14)).frame(height: 6)
+                        Capsule().fill(color).frame(width: x + diameter / 2, height: 6)
+                        Circle().fill(.white).frame(width: diameter, height: diameter)
+                            .shadow(color: color.opacity(0.55), radius: 3).offset(x: x + 1)
+                    }
+                    .frame(maxHeight: .infinity)
+                    .opacity(enabled ? 1 : 0.45)
+                    .background(.white.opacity(inTrack ? 0.065 : 0))
+                    .background(Color(red: 0.15, green: 0.15, blue: 0.17))
+                }
+                .allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .accessibilityValue(level.formatted(.percent.precision(.fractionLength(0))))
+    }
+}
+
+private struct MasterVolumeControl: View {
+    let session: PlayerSession
+
+    var body: some View {
+        let level = session.mix.masterVolume
+        let percent = level.formatted(.percent.precision(.fractionLength(0)))
+        HStack(spacing: 12) {
+            Image(systemName: level == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                .frame(width: 20).accessibilityHidden(true)
+            Text("반주 Master").fixedSize()
+            VolumeSlider(level: level, set: session.setMasterVolume)
+                .frame(minWidth: 130)
+                .accessibilityLabel("반주 마스터 볼륨")
+                .help("반주 6스템의 음량만 조절합니다. 악기 출력과 테이크 재생 볼륨은 유지됩니다.")
+            Text(percent).monospacedDigit().frame(width: 46, alignment: .trailing)
+        }
+        .font(.headline)
+        .disabled(session.opening != nil)
+    }
+}
+
+extension Stem {
     var trackColor: Color {
         switch self {
         case .vocals: Color(red: 0.408, green: 0.608, blue: 0.957)

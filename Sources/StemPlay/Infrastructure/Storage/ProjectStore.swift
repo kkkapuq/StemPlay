@@ -30,10 +30,13 @@ struct ProjectManifest: Codable {
             let startFrame: Int64
             let semitones: Int
             let speed: Double
+            var playbackVolume: Float?
         }
     }
 
     var schemaVersion = 1
+    var masterVolume: Float?
+    var monitorVolume: Float?
     var practice: Practice?
     let projectID: UUID
     let name: String
@@ -42,6 +45,8 @@ struct ProjectManifest: Codable {
     var tracks: [String: SavedTrack]
 
     mutating func update(_ mix: MixerState) {
+        masterVolume = mix.masterVolume
+        monitorVolume = mix.monitorVolume
         for stem in Stem.allCases {
             tracks[stem.rawValue]?.volume = mix.volume(for: stem)
             tracks[stem.rawValue]?.mute = mix.muted.contains(stem)
@@ -116,6 +121,12 @@ struct ProjectStore {
         default:
             throw PlaybackError(message: "지원하지 않는 프로젝트 버전 또는 연습 설정입니다.")
         }
+        guard (0...1).contains(manifest.masterVolume ?? 1) else {
+            throw PlaybackError(message: "저장된 마스터 볼륨이 유효 범위를 벗어났습니다.")
+        }
+        guard (0...1).contains(manifest.monitorVolume ?? 1) else {
+            throw PlaybackError(message: "저장된 악기 출력 볼륨이 유효 범위를 벗어났습니다.")
+        }
         try validatePractice(project)
         guard Set(manifest.tracks.keys) == Set(Stem.allCases.map(\.rawValue)) else {
             throw PlaybackError(message: "6트랙 저장 정보가 불완전합니다.")
@@ -149,6 +160,7 @@ struct ProjectStore {
             guard let uuid = UUID(uuidString: (id as NSString).deletingPathExtension),
                   take.path == "takes/" + uuid.uuidString + ".wav", paths.insert(take.path).inserted,
                   take.startFrame >= 0, take.startFrame < (project.manifest.tracks["vocals"]?.frames ?? 0),
+                  (0...1).contains(take.playbackVolume ?? 1),
                   take.speed == 1, take.semitones == 0, take.frames > 0,
                   take.frames <= Int64(UInt32.max) else {
                 throw PlaybackError(message: "잘못된 테이크 정보입니다.")
@@ -259,9 +271,12 @@ extension ProjectStore {
     }
 
     func record(_ capture: TakeCapture, in project: SavedProject, start: UInt64,
-                songFrame: Int64) async throws -> SavedProject {
-        guard let song = project.manifest.tracks["vocals"],
-              songFrame >= 0, songFrame < song.frames else { throw PlaybackError(message: "녹음 위치를 확인하세요.") }
+                songFrame: Int64, until endFrame: Int64? = nil) async throws -> SavedProject {
+        guard let song = project.manifest.tracks["vocals"] else { throw PlaybackError(message: "반주 정보가 없습니다.") }
+        let end = endFrame ?? song.frames
+        guard songFrame >= 0, songFrame < end, end <= song.frames else {
+            throw PlaybackError(message: "녹음 위치를 확인하세요.")
+        }
         let directory = project.folder.appendingPathComponent("takes")
         if project.manifest.schemaVersion == 1 && !fm.fileExists(atPath: directory.path) {
             try fm.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -270,11 +285,11 @@ extension ProjectStore {
         let id = UUID().uuidString
         let temp = directory.appendingPathComponent("." + id + ".wav")
         defer { try? fm.removeItem(at: temp) }
-        let limit = Int64((Double(song.frames - songFrame) * capture.rate / song.rate).rounded())
+        let limit = Int64((Double(end - songFrame) * capture.rate / song.rate).rounded())
         let offset = try await capture.write(to: temp, start: start, maxFrames: limit)
         let audio = try AVAudioFile(forReading: temp)
         let position = songFrame + Int64((Double(offset) * song.rate / capture.rate).rounded())
-        guard position < song.frames, audio.length > 0, audio.length <= Int64(UInt32.max) else {
+        guard position < end, audio.length > 0, audio.length <= Int64(UInt32.max) else {
             throw PlaybackError(message: "테이크 길이를 확인하세요.")
         }
         let path = "takes/" + id + ".wav"

@@ -4,7 +4,7 @@ struct InstrumentMeters: View {
     let session: PlayerSession
 
     var body: some View {
-        HStack(spacing: 22) {
+        VStack(spacing: 5) {
             meter("입력", SignalLevel(session.inputDB))
             meter("모니터 출력", SignalLevel(session.monitorDB))
         }
@@ -18,7 +18,7 @@ struct InstrumentMeters: View {
             level.segments == 0 ? "−60 dBFS 이하" : String(format: "%.0f dBFS", $0)
         } ?? "측정 대기"
         return HStack(spacing: 8) {
-            Text(title).font(.caption).foregroundStyle(.secondary).fixedSize()
+            Text(title).font(.caption).foregroundStyle(.secondary).frame(width: 62, alignment: .trailing)
             Canvas { context, size in
                 let step = size.width / CGFloat(SignalLevel.count)
                 for index in 0..<SignalLevel.count {

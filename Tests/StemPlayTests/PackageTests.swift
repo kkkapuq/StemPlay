@@ -39,6 +39,7 @@ extension StemMixerTests {
             try await wait()
             precondition(session.project?.manifest.schemaVersion == 2, session.message)
             session.setVolume(0.75, for: .vocals)
+            session.setMasterVolume(0.8)
             session.flushSaves()
             let after = try Data(contentsOf: json)
             precondition(before == after)
@@ -79,6 +80,7 @@ extension StemMixerTests {
         }
         precondition(session.length == 529200 && session.mix.muted == [.bass] && session.mix.soloed == [.guitar])
         precondition(session.mix.volume(for: .piano) == 0.25 && !session.monitoring)
+        precondition(session.mix.masterVolume == 0.8 && session.mix.linkedVolume(for: .piano) == 0.2)
         print("PASS: package", mode, mode == "open" ? "reopened and rejected overwrite" : session.message)
     }
 }
