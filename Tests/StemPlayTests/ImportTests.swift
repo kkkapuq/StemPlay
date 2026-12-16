@@ -79,11 +79,17 @@ extension StemMixerTests {
             session.importSong(source)
             try await wait()
             precondition(session.takes.count == 2 && session.selectedTake == 1)
+            session.setTakeVolume(0.75)
             session.selectTake(0)
+            session.setTakeVolume(0.25)
+            session.setMonitorVolume(0.375)
+            session.setMasterVolume(0)
             session.setMuted(true, for: .bass)
             session.flushSaves()
         } else {
             precondition(session.selectedTake == 0 && session.mix.muted.contains(.bass))
+            precondition(session.mix.monitorVolume == 0.375 && session.mix.masterVolume == 0)
+            precondition(session.takes.map(\.playbackVolume) == [0.25, 0.75] && session.takeVolume == 0.25)
             precondition(session.takes.map(\.startFrame) == [1000, 2000])
             if mode == "package" {
                 session.importSong(root.deletingLastPathComponent().appendingPathComponent("silent.mp4"))
@@ -94,6 +100,7 @@ extension StemMixerTests {
                 try await wait()
                 precondition(session.project?.manifest.schemaVersion == 2, session.message)
                 precondition(session.takes == song.practice.takes && session.selectedTake == 0)
+                precondition(session.mix.monitorVolume == 0.375 && session.takeVolume == 0.25)
             }
         }
         print("PASS:", source.lastPathComponent, mode, session.length, "frames", session.takes.count, "takes")

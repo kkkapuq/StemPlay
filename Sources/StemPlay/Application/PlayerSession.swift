@@ -9,6 +9,7 @@ final class PlayerSession {
     let store: ProjectStore
     private(set) var project: SavedProject?
     private let saves = DispatchQueue(label: "StemPlay.project-saves")
+    private var mixNeedsSave = false
     private var importTask: Task<Void, Never>?
     private(set) var opening: URL?
     private(set) var phase = ""
@@ -22,7 +23,10 @@ final class PlayerSession {
     func flushSaves() { saves.sync {} }
 
     private func saveMix() {
-        guard !takeBusy, var current = project else { return }
+        guard var current = project else { return }
+        // A package stores takes and mixer settings in the same manifest.
+        if takeBusy { mixNeedsSave = true; return }
+        mixNeedsSave = false
         current.manifest.update(mix)
         project = current
         enqueueSave(current, practice: false)
@@ -46,12 +50,14 @@ final class PlayerSession {
     private(set) var mix = MixerState()
     private(set) var playing = false
     private(set) var position: Int64 = 0
+    private(set) var recordingRange: Range<Int64>?
     private(set) var length: Int64 = 0
     private(set) var sampleRate: Double = 0
     var paused: Bool { !playing && position > 0 && position < length }
     private var generation = UUID()
     private(set) var preparingOutput = false
     private(set) var message = ""
+    private(set) var routeInfo: String?
     private(set) var devices = AudioDevice.devices()
     private(set) var inputUID: String?
     private(set) var outputUID: String?
@@ -77,6 +83,25 @@ final class PlayerSession {
         NotificationCenter.default.publisher(for: .AVAudioEngineConfigurationChange, object: mixer.engine)
     }
 
+    func setMasterVolume(_ value: Float) {
+        guard opening == nil, value != mix.masterVolume else { return }
+        mix.setMasterVolume(value)
+        for stem in Stem.allCases { applyMix(for: stem) }
+        saveMix()
+    }
+
+    func setMonitorVolume(_ value: Float) {
+        guard opening == nil, value != mix.monitorVolume else { return }
+        mix.setMonitorVolume(value)
+        updateInput()
+        saveMix()
+    }
+
+    func setLinkedVolume(_ value: Float, for stem: Stem) {
+        guard mix.masterVolume > 0 else { return }
+        setVolume(value / mix.masterVolume, for: stem)
+    }
+
     func setVolume(_ value: Float, for stem: Stem) {
         mix.setVolume(value, for: stem)
         applyMix(for: stem)
@@ -96,7 +121,8 @@ final class PlayerSession {
     }
 
     private func applyMix(for stem: Stem) {
-        mixer.setVolume(mix.volume(for: stem), for: stem, muted: !mix.isAudible(stem))
+        // Master scales the backing players only. The shared output stays at unity.
+        mixer.setVolume(mix.linkedVolume(for: stem), for: stem, muted: !mix.isAudible(stem))
     }
 
     func refreshLevels() {
@@ -114,6 +140,7 @@ final class PlayerSession {
     }
 
     private func resetRoute() {
+        routeInfo = nil
         if takeBusy {
             recordTask?.cancel()
             mixer.removeCapture()
@@ -127,6 +154,10 @@ final class PlayerSession {
     func refreshDevice() {
         updateDevices(AudioDevice.devices(), input: AudioDevice.defaultUID(input: true),
                       output: AudioDevice.defaultUID(input: false))
+        guard mixer.engine.isRunning, let route = mixer.route else { routeInfo = nil; return }
+        let device = HALBufferDevice(id: route.id)
+        guard let rate = device.nominalRate, let frames = device.frames else { routeInfo = nil; return }
+        routeInfo = "\((rate / 1000).formatted()) kHz · \(frames) frames"
     }
 
     func updateDevices(_ list: [AudioDevice], input: String?, output: String?) {
@@ -157,6 +188,22 @@ final class PlayerSession {
     private(set) var recording = false
     var takeBusy: Bool { recordTask != nil }
 
+    var takeVolume: Float {
+        guard let selectedTake, takes.indices.contains(selectedTake) else { return 1 }
+        return takes[selectedTake].playbackVolume ?? 1
+    }
+
+    func setTakeVolume(_ value: Float) {
+        guard !takeBusy, opening == nil, let index = selectedTake,
+              var current = project, current.practice.takes.indices.contains(index) else { return }
+        let volume = min(1, max(0, value))
+        guard volume != takeVolume else { return }
+        mixer.setTakeVolume(volume)
+        current.practice.takes[index].playbackVolume = volume
+        project = current
+        enqueueSave(current, practice: true)
+    }
+
     func selectTake(_ index: Int?) {
         guard !takeBusy, opening == nil, var project else { return }
         if let index, !takes.indices.contains(index) { return }
@@ -173,7 +220,7 @@ final class PlayerSession {
         } catch { message = error.localizedDescription }
     }
 
-    private func prepareInput(input: AudioDevice, output: AudioDevice, gain: Float) async throws {
+    private func prepareInput(input: AudioDevice, output: AudioDevice) async throws {
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
             throw PlaybackError(message: "시스템 설정 → 개인정보 보호 및 보안 → 마이크에서 입력 권한을 허용하세요.")
         }
@@ -183,19 +230,28 @@ final class PlayerSession {
         guard inputDevice == input, outputDevice == output else { throw CancellationError() }
         try mixer.configure(output: output, input: input)
         try await Task.sleep(for: .milliseconds(150))
-        try await mixer.enableMonitor(unit: unit, channel: inputChannel, gain: gain)
+        try await mixer.enableMonitor(unit: unit, channel: inputChannel)
     }
 
     func startRecording() {
-        guard !takeBusy, !monitorPending, !preparingOutput, opening == nil,
-              let source = project else { return }
         guard let input = inputDevice, let output = outputDevice else {
             message = "입력 및 출력 장치를 확인하세요."
             return
         }
+        startRecording { [self] in
+            if !monitoring { try await prepareInput(input: input, output: output) }
+            try Task.checkCancellation()
+            return try mixer.capture(channel: inputChannel)
+        }
+    }
+
+    func startRecording(using prepare: @escaping @MainActor () async throws -> TakeCapture) {
+        guard !takeBusy, !monitorPending, !preparingOutput, opening == nil,
+              let source = project else { return }
         if playing { pause() }
-        if position == length { position = 0 }
-        let origin = position
+        let origin = recordingRange?.lowerBound ?? (position == length ? 0 : position)
+        let end = recordingRange?.upperBound ?? length
+        position = origin
         captureStart = origin
         let silent = !monitoring
         message = "녹음 준비 중…"
@@ -206,6 +262,7 @@ final class PlayerSession {
                 recording = false
                 if silent { endMonitor() }
                 recordTask = nil
+                if mixNeedsSave { saveMix() }
             }
             do {
                 // Serialize pending mixer autosaves before adding a take to the manifest.
@@ -213,14 +270,14 @@ final class PlayerSession {
                     saves.async { continuation.resume() }
                 }
                 try Task.checkCancellation()
-                if silent { try await prepareInput(input: input, output: output, gain: 0) }
+                let stream = try await prepare()
                 try Task.checkCancellation()
-                let stream = try mixer.capture(channel: inputChannel)
                 capture = stream
                 recording = true
-                try schedulePlayback()
+                try schedulePlayback(recordingUntil: end)
                 message = "녹음 중 · 테이크 " + String(takes.count + 1)
-                let saved = try await store.record(stream, in: source, start: mixer.scheduledHost, songFrame: origin)
+                let saved = try await store.record(stream, in: source, start: mixer.scheduledHost,
+                                                   songFrame: origin, until: end)
                 mixer.removeCapture()
                 project = saved
                 selectedTake = nil
@@ -250,7 +307,8 @@ final class PlayerSession {
                 let resume = playing
                 if resume { pause() }
                 defer { if resume && monitoring { play() } }
-                try await prepareInput(input: input, output: output, gain: inputGain)
+                try await prepareInput(input: input, output: output)
+                try mixer.monitor?.route(channel: inputChannel, gain: inputGain, outputVolume: mix.monitorVolume)
                 monitoring = true
                 message = ""
             } catch is CancellationError {
@@ -261,7 +319,7 @@ final class PlayerSession {
 
     func updateInput() {
         guard monitoring else { return }
-        do { try mixer.monitor?.route(channel: inputChannel, gain: inputGain) }
+        do { try mixer.monitor?.route(channel: inputChannel, gain: inputGain, outputVolume: mix.monitorVolume) }
         catch { endMonitor(); message = error.localizedDescription }
     }
 
@@ -283,6 +341,7 @@ final class PlayerSession {
         inputDB = nil
         monitorDB = nil
         if !playing {
+            routeInfo = nil
             mixer.stop()
             mixer.releaseRoute()
         }
@@ -365,10 +424,13 @@ final class PlayerSession {
         try mixer.selectTake(selectedTake.map { practice.takes[$0] }, folder: saved.folder)
         project = saved
         directory = saved.stems
+        recordingRange = nil
         title = saved.manifest.schemaVersion == 2 ? saved.folder.lastPathComponent : saved.manifest.name
         length = mixer.length
         sampleRate = mixer.sampleRate
         mix = MixerState()
+        mix.setMasterVolume(saved.manifest.masterVolume ?? 1)
+        mix.setMonitorVolume(saved.manifest.monitorVolume ?? 1)
         for stem in Stem.allCases {
             let track = saved.manifest.tracks[stem.rawValue]!
             mix.setVolume(track.volume, for: stem)
@@ -413,6 +475,8 @@ final class PlayerSession {
             length = mixer.length
             sampleRate = mixer.sampleRate
             project = nil
+            selectedTake = nil
+            recordingRange = nil
             directory = url
             title = name ?? url.lastPathComponent
             message = ""
@@ -429,18 +493,21 @@ final class PlayerSession {
         halt(at: position)
     }
 
-    func seek(to frame: Int64) {
+    func seek(to frame: Int64, selectingTo other: Int64? = nil) {
         guard !takeBusy, length > 0, opening == nil else { return }
-        position = min(length, max(0, frame))
+        let a = min(length, max(0, frame))
+        let b = min(length, max(0, other ?? frame))
+        position = min(a, b)
+        recordingRange = a == b ? nil : position..<max(a, b)
         if position == length { halt(at: length) }
         else if playing && !preparingOutput { play() }
     }
 
     func stop() { halt(at: 0) }
 
-    private func halt(at frame: Int64) {
+    private func halt(at frame: Int64, captureEnd: UInt64? = nil) {
         if recording {
-            capture?.finish(at: mach_absolute_time())
+            capture?.finish(at: captureEnd ?? mach_absolute_time())
             recording = false
             message = "테이크 저장 중…"
         }
@@ -448,6 +515,7 @@ final class PlayerSession {
         position = frame
         generation = UUID()
         mixer.stop()
+        if !mixer.engine.isRunning { routeInfo = nil }
         playing = false
     }
 
@@ -486,13 +554,20 @@ final class PlayerSession {
         }
     }
 
-    private func schedulePlayback() throws {
+    private func schedulePlayback(recordingUntil end: Int64? = nil) throws {
         let id = UUID()
         generation = id
-        try mixer.play(from: position) { [weak self] in
+        try mixer.play(from: position, recordingUntil: end) { [weak self] in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == id else { return }
-                self.halt(at: self.length)
+                if let end {
+                    // The callback can arrive after the final sample. Trim by song time.
+                    let duration = Double(end - self.captureStart) / self.sampleRate
+                    let host = self.mixer.scheduledHost + AVAudioTime.hostTime(forSeconds: duration)
+                    self.halt(at: self.captureStart, captureEnd: host)
+                } else {
+                    self.halt(at: self.length)
+                }
             }
         }
         playing = true

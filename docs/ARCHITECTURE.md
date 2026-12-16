@@ -50,15 +50,23 @@ M0.3은 별도 로컬 Python MLX worker로 검증한다. worker 사용 시 프�
 
 ```mermaid
 flowchart TD
-    STEMS[Six WAV player nodes] --> GAINS[Per-stem gain and mute]
-    GAINS --> MIX[Master mixer]
+    STEMS[Six WAV player nodes] --> GAINS[Stem volume × backing Master, Mute and Solo]
+    GAINS --> MIX[Main mixer]
     INPUT[Selected instrument input] --> MON[Monitor gain and switch]
-    MON --> MIX
+    INPUT --> TAP[Raw input tap] --> WAV[Take WAV]
+    MON --> LIVE[Instrument output volume] --> MIX
+    TAKE[Selected take] --> PLAYBACK[Per-take playback volume] --> MIX
     MIX --> OUT[Selected output device]
     OUT --> HEAR[Headphones / 오디오인터페이스]
 ```
 
 입력과 스템은 같은 최종 믹스에 포함되어야 한다.
+
+**B안 · 반주·악기·테이크 음량 분리** — 공통 출력의 게인은 그대로 둔다. 반주 여섯 노드의 볼륨은 각 기준값 × 반주 Master × 기존 반주 여유 계수(0.25)다. Mute·Solo로 제외한 스템은 무음이다. 화면은 기준값 × Master를 표시하고 개별 조절 시 Master로 나눠 기준값을 갱신한다. 0%에서는 역산하지 않는다.
+
+실시간 악기는 Matrix Mixer 교차점에 Gain, 좌우 출력에 악기 출력 볼륨을 적용한다. 입력 경로는 무음으로 준비하고 모니터를 켤 때만 두 값을 적용한다. 선택한 테이크는 전용 플레이어의 볼륨을 사용한다. 입력 탭은 세 음량 설정에 앞서 원본을 기록한다.
+
+v1·v2의 `project.json`에 `masterVolume`과 `monitorVolume`을 저장한다. `tracks.*.volume`은 기존 기준값이다. 각 테이크의 `playbackVolume`은 v1에서 `practice.json`, v2에서 `project.json`의 `practice`에 저장한다. 음량은 0~1로 검증하며 누락된 선택 필드는 1로 해석한다.
 
 선택한 입력 장치의 모니터링을 시작할 때 입력 노드를 Apple Matrix Mixer에 연결한다. 장치가 제공하는 입력 중 선택한 채널만 양쪽 출력에 보내고 나머지 교차점의 게인은 0으로 둔다. 모니터가 켜져 있으면 반주 정지 후에도 입력 엔진을 유지한다.
 
@@ -146,13 +154,15 @@ Finder에서 하나의 문서로 다루는 `.stemplay` 패키지에 `project.jso
 
 접기·펼치기는 화면의 표시 상태다. 전체 반주 행과 하위 6스템은 같은 반주를 보여 주므로 전체 반주를 별도 음원으로 더해 재생하지 않는다. 하위 행을 숨겨도 오디오 연결과 녹음, 믹서 상태를 유지한다. 표시되는 모든 행은 같은 곡 시간축에서 재생선과 선택 구간을 그린다.
 
+[WaveformReader](../Sources/StemPlay/Infrastructure/Audio/WaveformReader.swift)는 재생과 독립된 WAV 핸들로 최대 4,096개 구간의 피크를 계산한다. 파일마다 짧게 반환된 블록을 끝까지 채우고 같은 시각의 좌우 채널을 각각 합산해 전체 반주를 그린다. 믹서 값과 무관한 파형이며 선택한 테이크는 별도 작업에서 읽는다. 곡·테이크가 바뀌면 이전 분석을 취소한다.
+
 ### 녹음 범위와 저장 일관성 · C-2안 설계
 
-구현 전 설계다. [지점 녹음과 구간 녹음](REQUIREMENTS.md#녹음-조작과-연주반주-파형)은 같은 곡 시간축을 사용한다. 지점 녹음은 직접 정지 시각과 곡 끝 중 이른 시각까지, 구간 녹음은 여기에 선택 종료점까지 고려한다. 경계는 시작 프레임을 포함하고 종료 프레임을 제외한다.
+[지점 녹음과 구간 녹음](REQUIREMENTS.md#녹음-조작과-연주반주-파형)은 같은 곡 시간축을 사용한다. 지점 녹음은 직접 정지 시각과 곡 끝 중 이른 시각까지, 구간 녹음은 여기에 선택 종료점까지 고려한다. 경계는 시작 프레임을 포함하고 종료 프레임을 제외한다.
 
 - 녹음 종료 기준은 곡의 공통 프레임이다. 화면 갱신 주기나 입력 블록 크기에 따라 테이크가 구간 밖으로 늘어나지 않도록 한다. 곡과 입력의 샘플레이트가 다르면 같은 시간 길이에 해당하는 입력 프레임으로 환산한다.
 - 선택 범위는 사용자의 녹음 계획이다. 다시 듣기와 파형 배치는 저장된 시작 위치와 실제 녹음 길이를 따른다. 늦게 들어온 첫 입력이나 조기 정지로 비어 있는 부분은 무음으로 채우지 않는다.
-- 녹음 중 스템 볼륨은 듣는 반주에만 반영한다. 곡별 자동 저장과 패키지 저장에서 최종 믹서 상태와 추가된 테이크가 서로의 변경을 덮어쓰지 않아야 한다.
+- 녹음 중 스템 볼륨은 듣는 반주에만 반영한다. 곡별 자동 저장과 패키지 저장에서 최종 믹서 상태와 추가된 테이크가 서로의 변경을 덮어쓰지 않아야 한다. 녹음 전 대기 중인 저장을 마치고 녹음 동안 변경한 믹서는 테이크 저장 성공·실패가 결정된 후 최신 프로젝트에 합쳐 저장한다.
 
 ### 피치와 속도 · 후속 설계
 
