@@ -69,6 +69,7 @@ extension StemMixerTests {
         try recorded.read(into: samples)
         for i in 0..<6144 { precondition(samples.floatChannelData![0][i] == Float(i) / 8192) }
         print("PASS: 44.1 kHz capture to 48 kHz song, delayed onset, queue wrap and trailing block")
+        try await checkMixedRates(result, format: format)
         let copied = folder.appendingPathComponent("copy.stemplay")
         _ = try await store.savePackage(project, to: copied)
         try fm.removeItem(at: destination)

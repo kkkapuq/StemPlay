@@ -9,24 +9,42 @@ final class StemMixer {
 
     private(set) var monitor: InstrumentMonitor?
 
-    private let takeNode = AVAudioPlayerNode()
-    private var takeFile: AVAudioFile?
-    private var takeStart: Int64 = 0
+    private struct Voice {
+        let node = AVAudioPlayerNode()
+        let stereo = AVAudioMixerNode()
+        let file: AVAudioFile
+        var start: Int64
+        var removed = false
+    }
+    private var voices: [String: Voice] = [:]
     private(set) var scheduledHost: UInt64 = 0
     private var tapping = false
 
-    func selectTake(_ take: RecordedTake?, folder: URL) throws {
-        let file = try take.map { try AVAudioFile(forReading: folder.appendingPathComponent($0.path)) }
-        if takeFile != nil { takeNode.stop() }
-        if file?.processingFormat != takeFile?.processingFormat {
-            if takeFile != nil { engine.disconnectNodeOutput(takeNode) }
-            if let file {
-                engine.connect(takeNode, to: engine.mainMixerNode, format: file.processingFormat)
-            }
+    // Keep the graph stable during playback. Even silent takes follow the same clock
+    // so changing solo, mute or the listening mode needs no transport restart.
+    func prepareTakes(_ practice: ProjectManifest.Practice, folder: URL) throws {
+        for take in practice.takes where !take.isRemoved && voices[take.path] == nil {
+            let file = try AVAudioFile(forReading: folder.appendingPathComponent(take.path))
+            let voice = Voice(file: file, start: take.position)
+            engine.attach(voice.node)
+            // Connect mono before setting the stereo output. Reusing a configured
+            // stereo mixer's input for mono can change its center gain by 3 dB.
+            engine.attach(voice.stereo)
+            engine.connect(voice.node, to: voice.stereo, format: file.processingFormat)
+            engine.connect(voice.stereo, to: engine.mainMixerNode,
+                           format: AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2))
+            voices[take.path] = voice
         }
-        takeFile = file
-        takeStart = take?.startFrame ?? 0
-        if let take { setTakeVolume(take.playbackVolume ?? 1) }
+        applyTakes(practice)
+    }
+
+    func applyTakes(_ practice: ProjectManifest.Practice) {
+        let audible = practice.audiblePaths
+        for take in practice.takes {
+            voices[take.path]?.start = take.position
+            voices[take.path]?.removed = take.isRemoved
+            voices[take.path]?.node.volume = audible.contains(take.path) ? take.volume : 0
+        }
     }
 
     func capture(channel: Int) throws -> TakeCapture {
@@ -55,7 +73,6 @@ final class StemMixer {
     private let backingGain: Float = 0.25
 
     init() {
-        engine.attach(takeNode)
         for stem in Stem.allCases {
             let node = AVAudioPlayerNode()
             node.volume = backingGain
@@ -67,7 +84,11 @@ final class StemMixer {
     func load(_ directory: URL) throws {
         let loaded = try StemFiles.open(directory)
         stop()
-        try selectTake(nil, folder: directory)
+        for voice in voices.values {
+            engine.detach(voice.node)
+            engine.detach(voice.stereo)
+        }
+        voices.removeAll()
         files = loaded
         for (stem, file) in files {
             let node = nodes[stem]!
@@ -78,10 +99,6 @@ final class StemMixer {
 
     func setVolume(_ value: Float, for stem: Stem, muted: Bool) {
         nodes[stem]?.volume = muted ? 0 : value * backingGain
-    }
-
-    func setTakeVolume(_ value: Float) {
-        takeNode.volume = value
     }
 
     var length: Int64 { files[.vocals]?.length ?? 0 }
@@ -109,7 +126,7 @@ final class StemMixer {
         guard files.count == Stem.allCases.count else { throw PlaybackError(message: "스템 폴더를 선택하세요.") }
         let limit = end ?? length
         guard frame >= 0, frame < limit, limit <= length else { throw PlaybackError(message: "재생 위치를 확인하세요.") }
-        if takeFile != nil { takeNode.stop() }
+        for voice in voices.values { voice.node.stop() }
         nodes.values.forEach { $0.stop() }
         segmentStart = frame
         segmentEnd = limit
@@ -127,16 +144,17 @@ final class StemMixer {
                 offset += Int64(count)
             }
         }
-        var playTake = false
-        if let file = takeFile, end == nil {
+        var scheduled: [AVAudioPlayerNode] = []
+        for voice in voices.values where end == nil && !voice.removed {
+            let file = voice.file
             let rate = file.processingFormat.sampleRate
-            let delta = Int64((Double(frame - takeStart) * rate / sampleRate).rounded())
+            let delta = Int64((Double(frame - voice.start) * rate / sampleRate).rounded())
             let offset = max(0, delta)
             if offset < file.length {
                 let delay = AVAudioTime(sampleTime: max(0, -delta), atRate: rate)
-                takeNode.scheduleSegment(file, startingFrame: offset, frameCount: UInt32(file.length - offset),
+                voice.node.scheduleSegment(file, startingFrame: offset, frameCount: UInt32(file.length - offset),
                                          at: delay, completionHandler: nil)
-                playTake = true
+                scheduled.append(voice.node)
             }
         }
         let start: AVAudioTime
@@ -147,12 +165,24 @@ final class StemMixer {
             start = AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.15))
         }
         scheduledHost = start.hostTime
-        for node in nodes.values { node.play(at: start) }
-        if playTake { takeNode.play(at: start) }
+        // Manual rendering has no host clock. Express the same instant in each
+        // player's own sample domain, including after a seek or resume.
+        func launch(_ node: AVAudioPlayerNode) {
+            guard engine.isInManualRenderingMode else { node.play(at: start); return }
+            let rate = node.outputFormat(forBus: 0).sampleRate
+            if rate != start.sampleRate {
+                let frame = Double(manualStart) * rate / engine.manualRenderingFormat.sampleRate
+                node.play(at: AVAudioTime(sampleTime: Int64(frame.rounded()), atRate: rate))
+            } else {
+                node.play(at: start)
+            }
+        }
+        for node in nodes.values { launch(node) }
+        for node in scheduled { launch(node) }
     }
 
     func stop() {
-        if takeFile != nil { takeNode.stop() }
+        for voice in voices.values { voice.node.stop() }
         nodes.values.forEach { $0.stop() }
         if monitor == nil { engine.stop() }
     }

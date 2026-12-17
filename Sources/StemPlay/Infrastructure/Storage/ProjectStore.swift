@@ -12,27 +12,8 @@ struct SavedTrack: Codable {
     var solo = false
 }
 
-typealias RecordedTake = ProjectManifest.Practice.Take
-
 struct ProjectManifest: Codable {
-    struct Practice: Codable, Equatable {
-        var semitones = 0
-        var speed = 1.0
-        var takes: [Take] = []
-        var selectedPath: String?
-        var selection: Int? { takes.firstIndex { $0.path == selectedPath } }
-
-        struct Take: Codable, Equatable {
-            let sha256: String
-            let path: String
-            let rate: Double
-            let frames: Int64
-            let startFrame: Int64
-            let semitones: Int
-            let speed: Double
-            var playbackVolume: Float?
-        }
-    }
+    typealias Practice = PracticeState
 
     var schemaVersion = 1
     var masterVolume: Float?
@@ -165,6 +146,12 @@ struct ProjectStore {
                   take.frames <= Int64(UInt32.max) else {
                 throw PlaybackError(message: "잘못된 테이크 정보입니다.")
             }
+            if let frame = take.placement {
+                guard let song = project.manifest.tracks["vocals"], take.rate > 0,
+                      frame >= 0, frame < song.frames,
+                      Double(frame) + (Double(take.frames) * song.rate / take.rate).rounded() <= Double(song.frames)
+                else { throw PlaybackError(message: "테이크 배치가 곡 범위를 벗어났습니다.") }
+            }
             let url = project.folder.appendingPathComponent(take.path)
             try checkPath(url)
             let audio = try AVAudioFile(forReading: url)
@@ -173,7 +160,7 @@ struct ProjectStore {
                 throw PlaybackError(message: "녹음 테이크가 손상되었습니다.")
             }
         }
-        if let selected = practice.selectedPath, !paths.contains(selected) {
+        if let selected = practice.selectedPath, !practice.takes.contains(where: { $0.path == selected && !$0.isRemoved }) {
             throw PlaybackError(message: "선택한 테이크를 찾을 수 없습니다.")
         }
     }

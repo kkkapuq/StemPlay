@@ -47,6 +47,11 @@ extension StemMixerTests {
                 session.setMasterVolume(master)
                 session.setMonitorVolume(Float(number) / 8)
                 session.setMuted(true, for: .bass)
+                if number == 2 {
+                    session.deleteTake(0)
+                    session.moveTake(0, to: 1)
+                    precondition(session.activeTakes == [0] && session.takes[0].position == 512)
+                }
                 session.seek(to: 0)
                 let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512)!
                 for block in 0..<7 {
@@ -94,7 +99,9 @@ extension StemMixerTests {
             precondition(restored.manifest.tracks["guitar"]?.volume == 0.75)
             let files = try fm.contentsOfDirectory(atPath: source.folder.appendingPathComponent("takes").path)
             precondition(files.count == 2)
-            let fresh = PlayerSession(projectRoot: folder)
+            let playback = StemMixer()
+            try playback.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512)
+            let fresh = PlayerSession(mixer: playback, projectRoot: folder)
             fresh.openProject(source.folder)
             while fresh.opening != nil { try await Task.sleep(for: .milliseconds(5)) }
             precondition(fresh.mix.masterVolume == 0.5 && fresh.mix.linkedVolume(for: .guitar) == 0.375)
@@ -105,6 +112,7 @@ extension StemMixerTests {
             fresh.setMasterVolume(1)
             precondition(fresh.mix.linkedVolume(for: .guitar) == 0.75)
             fresh.flushSaves()
+            try await checkMultiTake(fresh, mixer: playback, source: source)
         }
         print("PASS: six waveforms, range selection, exact backing stop, live mix, two isolated takes and v1/package reopen")
     }

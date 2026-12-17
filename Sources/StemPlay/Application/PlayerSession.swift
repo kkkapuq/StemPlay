@@ -39,7 +39,7 @@ final class PlayerSession {
                 else { try ProjectStore.write(snapshot) }
             }
             catch {
-                Task { @MainActor in self?.message = (practice ? "테이크 선택 저장 실패 · " : "믹서 저장 실패 · ") + error.localizedDescription }
+                Task { @MainActor in self?.message = (practice ? "테이크 설정 저장 실패 · " : "믹서 저장 실패 · ") + error.localizedDescription }
             }
         }
     }
@@ -181,12 +181,26 @@ final class PlayerSession {
     }
 
     var takes: [RecordedTake] { project?.practice.takes ?? [] }
-    private(set) var selectedTake: Int?
+    var selectedTake: Int? { project?.practice.selection }
+    var simultaneous: Bool { project?.practice.simultaneous == true }
+    var activeTakes: [Int] { takes.indices.filter { !takes[$0].isRemoved } }
+    var audibleTakes: Set<String> { project?.practice.audiblePaths ?? [] }
+    private(set) var editingTake: Int?
+    private struct Edit {
+        let index: Int
+        let take: RecordedTake
+        let selection: String?
+        let editing: Int?
+    }
+    private var history: [Edit] = []
+    private var savingEdit = false
+    var canEdit: Bool { project != nil && !takeBusy && opening == nil && !monitorPending && !preparingOutput }
+    var canUndoEdit: Bool { canEdit && !history.isEmpty }
     private var captureStart: Int64 = 0
     private var capture: TakeCapture?
     private var recordTask: Task<Void, Never>?
     private(set) var recording = false
-    var takeBusy: Bool { recordTask != nil }
+    var takeBusy: Bool { recordTask != nil || savingEdit }
 
     var takeVolume: Float {
         guard let selectedTake, takes.indices.contains(selectedTake) else { return 1 }
@@ -194,30 +208,112 @@ final class PlayerSession {
     }
 
     func setTakeVolume(_ value: Float) {
-        guard !takeBusy, opening == nil, let index = selectedTake,
-              var current = project, current.practice.takes.indices.contains(index) else { return }
-        let volume = min(1, max(0, value))
-        guard volume != takeVolume else { return }
-        mixer.setTakeVolume(volume)
-        current.practice.takes[index].playbackVolume = volume
+        if let selectedTake { setTakeVolume(value, at: selectedTake) }
+    }
+
+    private func updatePractice(_ change: (inout PracticeState) -> Void) {
+        guard !takeBusy, opening == nil, var current = project else { return }
+        change(&current.practice)
+        guard current.practice != project?.practice else { return }
         project = current
+        mixer.applyTakes(current.practice)
         enqueueSave(current, practice: true)
     }
 
+    private func visible(_ index: Int) -> Bool {
+        takes.indices.contains(index) && !takes[index].isRemoved
+    }
+
+    func setTakeVolume(_ value: Float, at index: Int) {
+        guard visible(index) else { return }
+        updatePractice { $0.takes[index].playbackVolume = min(1, max(0, value)) }
+    }
+
+    func setTakeMuted(_ value: Bool, at index: Int) {
+        guard simultaneous, visible(index) else { return }
+        updatePractice { $0.takes[index].mute = value }
+    }
+
+    func setTakeSolo(_ value: Bool, at index: Int) {
+        guard simultaneous, visible(index) else { return }
+        updatePractice { $0.takes[index].solo = value }
+    }
+
+    func setSimultaneous(_ value: Bool) {
+        updatePractice { $0.simultaneous = value }
+    }
+
     func selectTake(_ index: Int?) {
-        guard !takeBusy, opening == nil, var project else { return }
-        if let index, !takes.indices.contains(index) { return }
-        let resume = playing
+        guard canEdit, index != selectedTake else { return }
+        if let index, !visible(index) { return }
+        // Restart at the exact common frame to avoid a crossfade between comparison targets.
+        let resume = playing && !simultaneous
         if resume { pause() }
-        do {
-            try mixer.selectTake(index.map { takes[$0] }, folder: project.folder)
-            selectedTake = index
-            let path = index.map { takes[$0].path }
-            project.practice.selectedPath = path
-            self.project = project
-            enqueueSave(project, practice: true)
-            if resume { play() }
-        } catch { message = error.localizedDescription }
+        defer { if resume { play() } }
+        updatePractice { practice in
+            practice.selectedPath = index.map { practice.takes[$0].path }
+        }
+    }
+
+    func selectBlock(_ index: Int?) {
+        guard canEdit else { return }
+        if let index, !visible(index) { return }
+        editingTake = index
+    }
+
+    func moveTake(_ index: Int, to frame: Int64) {
+        guard canEdit, visible(index), var practice = project?.practice else { return }
+        let take = takes[index]
+        let position = take.constrained(frame, length: length, rate: sampleRate)
+        guard take.position != position, take.duration(at: sampleRate) <= length else { return }
+        practice.takes[index].placement = position
+        commitEdit(practice, index: index, editing: index)
+    }
+
+    func deleteTake(_ index: Int) {
+        guard canEdit, visible(index), var practice = project?.practice else { return }
+        practice.takes[index].removed = true
+        if index == selectedTake { practice.selectedPath = nil }
+        commitEdit(practice, index: index, editing: editingTake == index ? nil : editingTake)
+    }
+
+    func undoTakeEdit() {
+        guard canUndoEdit, let edit = history.last, var practice = project?.practice else { return }
+        practice.takes[edit.index] = edit.take
+        practice.selectedPath = edit.selection
+        commitEdit(practice, index: edit.index, editing: edit.editing, undo: true)
+    }
+
+    // Publish an edit only after the atomic metadata write succeeds. No WAV is
+    // changed, and later mixer saves are merged with the committed practice.
+    private func commitEdit(_ practice: PracticeState, index: Int, editing: Int?, undo: Bool = false) {
+        guard var current = project else { return }
+        let previous = Edit(index: index, take: takes[index], selection: current.practice.selectedPath, editing: editingTake)
+        current.practice = practice
+        let snapshot = current
+        savingEdit = true
+        saves.async { [weak self] in
+            let result = Result { try ProjectStore.writePractice(snapshot) }
+            Task { @MainActor in
+                guard let self else { return }
+                self.savingEdit = false
+                switch result {
+                case .success:
+                    let reschedule = self.playing &&
+                        (previous.take.isRemoved || previous.take.position != practice.takes[index].position)
+                    if reschedule { self.pause() }
+                    self.project = snapshot
+                    self.editingTake = editing
+                    if undo { self.history.removeLast() }
+                    else { self.history.append(previous) }
+                    self.mixer.applyTakes(practice)
+                    if reschedule { self.play() }
+                case .failure(let error):
+                    self.message = "테이크 편집 저장 실패 · " + error.localizedDescription
+                }
+                if self.mixNeedsSave { self.saveMix() }
+            }
+        }
     }
 
     private func prepareInput(input: AudioDevice, output: AudioDevice) async throws {
@@ -280,9 +376,8 @@ final class PlayerSession {
                                                    songFrame: origin, until: end)
                 mixer.removeCapture()
                 project = saved
-                selectedTake = nil
-                try mixer.selectTake(takes.last, folder: saved.folder)
-                selectedTake = takes.indices.last
+                editingTake = nil
+                try mixer.prepareTakes(saved.practice, folder: saved.folder)
                 message = "테이크 " + String(takes.count) + " 저장 완료"
             } catch {
                 if playing { halt(at: origin) }
@@ -419,9 +514,9 @@ final class PlayerSession {
     private func activate(_ saved: SavedProject) throws {
         try mixer.load(saved.stems)
         endMonitor()
-        let practice = saved.practice
-        selectedTake = practice.selection
-        try mixer.selectTake(selectedTake.map { practice.takes[$0] }, folder: saved.folder)
+        try mixer.prepareTakes(saved.practice, folder: saved.folder)
+        editingTake = nil
+        history.removeAll()
         project = saved
         directory = saved.stems
         recordingRange = nil
@@ -475,7 +570,8 @@ final class PlayerSession {
             length = mixer.length
             sampleRate = mixer.sampleRate
             project = nil
-            selectedTake = nil
+            editingTake = nil
+            history.removeAll()
             recordingRange = nil
             directory = url
             title = name ?? url.lastPathComponent
