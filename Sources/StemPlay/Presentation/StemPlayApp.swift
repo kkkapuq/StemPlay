@@ -3,17 +3,26 @@ import UniformTypeIdentifiers
 
 @main
 struct StemPlayApp: App {
+    @State private var session = PlayerSession()
+
     init() { NSApplication.shared.setActivationPolicy(.regular) }
     var body: some Scene {
-        Window("StemPlay", id: "player") { PlayerView() }
+        Window("StemPlay", id: "player") { PlayerView(session: session) }
             .defaultSize(width: 1080, height: 760)
             .windowResizability(.contentMinSize)
+            .commands {
+                CommandGroup(replacing: .undoRedo) {
+                    Button("테이크 편집 실행 취소") { session.undoTakeEdit() }
+                        .keyboardShortcut("z", modifiers: .command)
+                        .disabled(!session.canUndoEdit)
+                }
+            }
     }
 }
 
 private struct PlayerView: View {
     private let packageType = UTType(exportedAs: "local.stemplay.project", conformingTo: .package)
-    @State private var session = PlayerSession()
+    @Bindable var session: PlayerSession
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -66,7 +75,6 @@ private struct PlayerView: View {
                 }
                 .labelsHidden().frame(width: 105).disabled(session.inputDevice == nil)
                 .onChange(of: session.inputChannel) { session.updateInput() }
-                TakeControls(session: session)
                 Spacer(minLength: 0)
                 Button {
                     if session.monitoring { session.endMonitor() } else { session.startMonitor() }
@@ -208,7 +216,7 @@ struct VolumeSlider: View {
 }
 
 private struct MasterVolumeControl: View {
-    let session: PlayerSession
+    @Bindable var session: PlayerSession
 
     var body: some View {
         let level = session.mix.masterVolume
