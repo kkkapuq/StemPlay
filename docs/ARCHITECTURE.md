@@ -52,23 +52,24 @@ M0.3은 별도 로컬 Python MLX worker로 검증한다. worker 사용 시 프�
 flowchart TD
     STEMS[Six WAV player nodes] --> GAINS[Stem volume × backing Master, Mute and Solo]
     GAINS --> MIX[Main mixer]
-    INPUT[Selected instrument input] --> MON[Monitor gain and switch]
-    INPUT --> TAP[Raw input tap] --> WAV[Take WAV]
+    INPUT[Input-only AUHAL] --> BRIDGE[Mono ring buffer] --> SOURCE[AVAudioSourceNode] --> MON[Monitor gain and switch]
+    INPUT --> TAP[Selected channel and input timestamp] --> WAV[Take WAV]
     MON --> LIVE[Instrument output volume] --> MIX
     TAKE[Selected take] --> PLAYBACK[Per-take playback volume] --> MIX
     MIX --> OUT[Selected output device]
     OUT --> HEAR[Headphones / 오디오인터페이스]
+    OUT -. macOS multi-output .-> LOOP[Virtual loopback] --> OBS[OBS]
 ```
 
 입력과 스템은 같은 최종 믹스에 포함되어야 한다.
 
 **B안 · 반주·악기·테이크 음량 분리** — 공통 출력의 게인은 그대로 둔다. 반주 여섯 노드의 볼륨은 각 기준값 × 반주 Master × 기존 반주 여유 계수(0.25)다. Mute·Solo로 제외한 스템은 무음이다. 화면은 기준값 × Master를 표시하고 개별 조절 시 Master로 나눠 기준값을 갱신한다. 0%에서는 역산하지 않는다.
 
-실시간 악기는 Matrix Mixer 교차점에 Gain, 좌우 출력에 악기 출력 볼륨을 적용한다. 입력 경로는 무음으로 준비하고 모니터를 켤 때만 두 값을 적용한다. 선택한 테이크는 전용 플레이어의 볼륨을 사용한다. 입력 탭은 세 음량 설정에 앞서 원본을 기록한다.
+실시간 악기는 Matrix Mixer 교차점에 Gain, 좌우 출력에 악기 출력 볼륨을 적용한다. 입력 경로는 무음으로 준비하고 모니터를 켤 때만 두 값을 적용한다. 선택한 테이크는 전용 플레이어의 볼륨을 사용한다. 입력 콜백은 세 음량 설정에 앞서 원본을 기록한다.
 
 v1·v2의 `project.json`에 `masterVolume`과 `monitorVolume`을 저장한다. `tracks.*.volume`은 기존 기준값이다. 각 테이크의 `playbackVolume`은 v1에서 `practice.json`, v2에서 `project.json`의 `practice`에 저장한다. 음량은 0~1로 검증하며 누락된 선택 필드는 1로 해석한다.
 
-선택한 입력 장치의 모니터링을 시작할 때 입력 노드를 Apple Matrix Mixer에 연결한다. 장치가 제공하는 입력 중 선택한 채널만 양쪽 출력에 보내고 나머지 교차점의 게인은 0으로 둔다. 모니터가 켜져 있으면 반주 정지 후에도 입력 엔진을 유지한다.
+선택한 입력 채널 한 개만 순환 버퍼를 통해 Apple Matrix Mixer의 양쪽 출력으로 보낸다. 모니터가 켜져 있으면 반주 정지 후에도 입력 엔진을 유지한다.
 
 ### 동기화와 탐색
 
@@ -101,7 +102,12 @@ Core Audio 장치 식별과 AVAudioEngine의 입출력 장치 적용 API, 서로
 
 F06은 Core Audio 장치 UID와 방향별 스트림 채널 수를 조회한다. 시스템 기본 모드와 명시적 UID를 구분하며 장치 목록을 1초 간격으로 확인한다. 선택한 출력은 재생 시, 입력은 권한 승인 후 모니터링 또는 녹음 시작 시 엔진에 적용한다. 시스템 기본값을 변경하지 않는다.
 
-동일 장치에서는 엔진의 공유 I/O 유닛에 해당 장치를 직접 지정한다. 서로 다른 장치는 앱 전용 임시 결합 장치로 묶고 출력 장치를 첫 번째이자 기준 클록으로 둔다. 출력 장치 자체의 입력 채널 수만큼 건너뛰어 선택한 입력을 매트릭스에 연결한다. 실제 구성 순서와 채널 수가 맞지 않으면 모니터를 시작하지 않는다. 장치 전환 중에는 HAL 재구성을 위해 150 ms 대기 후 경로를 재확인한다. 모든 장치 조합의 호환성을 보장하지 않는다.
+### 독립 입출력 · B안
+
+- [AudioRoute](../Sources/StemPlay/Infrastructure/Audio/AudioDevice.swift)는 시스템의 출력 장치와 선택한 입력을 별도로 추적한다. AVAudioEngine은 출력 전용이다. 입력 노드를 열거나 새 통합 기기를 생성하지 않는다. 출력의 하위 장치 목록과 가상 입력이 겹치면 권한 요청·재생 중단 전에 경고한다. 인터페이스가 다중 출력에도 참여하는 정상 구성은 허용한다.
+- [InstrumentInput](../Sources/StemPlay/Infrastructure/Audio/InstrumentInput.swift)은 권한 승인 후 입력 전용 AUHAL을 연다. 기기의 샘플레이트와 실제 채널 수를 사용하고 비인터리브 Float32 버퍼를 준비한다. 입력 콜백에서 선택 채널을 녹음 큐와 모니터 버퍼로 나눈다. 녹음에는 입력 장치의 원래 호스트 시각과 샘플 위치를 전달한다.
+- [InstrumentBridge](../Sources/StemPlay/Infrastructure/Audio/InstrumentBridge.swift)의 단일 생산자·단일 소비자 순환 버퍼에서 AVAudioSourceNode가 필요한 양을 읽는다. 입력과 출력이 같은 장치거나 입력이 다중 출력의 주 장치이면 같은 클록으로 처리한다. 별도 클록에서는 버퍼 잔량으로 모니터만 최대 ±0.1% 미세 조정한다. 장치별 명목 샘플레이트 차이는 메인 믹서에서 변환한다. 부족하면 무음으로 채우고 초과 시 오래된 신호를 버린다. 녹음 큐의 불연속은 별도로 검출한다.
+- 출력은 스템·테이크·악기 모니터를 합쳐 한 번만 전달한다. 다중 출력의 복제와 드리프트 보정은 기존 macOS 구성을 따른다. StemPlay는 OBS 설정이나 시스템 기본 장치, 샘플레이트를 쓰지 않는다. 장치 버퍼 요청은 입출력이 동일한 독립 물리 장치이고 시스템 기본 다중 출력의 구성원이 아닐 때만 수행한다.
 
 입력 및 모니터 출력 레벨은 기존 매트릭스 미터에서 읽고 화면에서 표시한다. 장치 변경 후 모니터는 사용자가 다시 켠다.
 
@@ -148,7 +154,7 @@ v2는 `practice`에 `semitones = 0`, 재생 배율 `speed`, 선택적인 `tempo`
 
 Finder에서 하나의 문서로 다루는 `.stemplay` 패키지에 `project.json`, 기존 `stems/`, `takes/<UUID>.wav`를 둔다. 새 스키마는 테이크별 상대 경로·샘플레이트·길이·곡 기준 시작 프레임·녹음 당시 속도, 프로젝트의 현재 속도를 기록한다. v1은 기존 방식으로 읽고 별도 패키지로 저장한다. 테이크는 임시 파일에 기록한 뒤 완결된 파일을 배치하고 manifest를 마지막에 원자적으로 교체한다.
 
-녹음은 입력 노드의 탭에서 선택 채널을 32개 블록(각 8,192샘플)의 순환 버퍼로 복사한다. 소비 작업이 별도로 WAV를 기록한다. 첫 입력의 호스트 시각과 반주 예약 시각을 비교해 앞부분을 자르거나 늦은 시작을 곡 프레임으로 환산한다. 이후 입력 샘플 위치가 불연속이거나 큐가 넘치면 새 테이크를 폐기한다. 재생 시 전용 노드가 공통 시작 시각에 맞춰 대기하거나 파일 중간부터 시작한다. 물리 입출력 지연은 아직 보정하지 않는다.
+녹음은 입력 전용 AUHAL 콜백에서 선택 채널을 32개 블록(각 8,192샘플)의 순환 버퍼로 복사한다. 소비 작업이 별도로 WAV를 기록한다. 첫 입력의 호스트 시각과 반주 예약 시각을 비교해 앞부분을 자르거나 늦은 시작을 곡 프레임으로 환산한다. 이후 입력 샘플 위치가 불연속이거나 큐가 넘치면 새 테이크를 폐기한다. 재생 시 전용 노드가 공통 시작 시각에 맞춰 대기하거나 파일 중간부터 시작한다. 물리 입출력 지연은 아직 보정하지 않는다.
 
 ### 반주 트랙 표시 · C-2안 설계
 

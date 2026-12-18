@@ -85,6 +85,18 @@ extension StemMixerTests {
                 let data = try await WaveformReader.take(source.folder.appendingPathComponent(take.path))
                 precondition(data.count == 2789 && data.allSatisfy { $0 == 0.375 })
             }
+            // If input preparation fails, resume the previous playback position
+            // rather than jumping to the start of the selected recording range.
+            session.seek(to: 512, selectingTo: 3301)
+            session.play()
+            let rendered = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512)!
+            let status = try mixer.engine.renderOffline(512, to: rendered)
+            precondition(status == .success)
+            session.startRecording { throw PlaybackError(message: "입력 준비 실패") }
+            for _ in 0..<200 where session.takeBusy { try await Task.sleep(for: .milliseconds(5)) }
+            precondition(session.playing && session.position == 1024 && session.message.contains("입력 준비 실패"))
+            precondition(session.takes.count == 2)
+            session.pause()
             // Changing routes mid-take must keep both completed files and the latest mix.
             session.seek(to: 1024)
             session.startRecording { TakeCapture(rate: 48000, channel: 0) }

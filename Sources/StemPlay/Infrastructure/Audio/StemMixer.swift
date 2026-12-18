@@ -24,7 +24,9 @@ final class StemMixer {
     }
     private var voices: [String: Voice] = [:]
     private(set) var scheduledHost: UInt64 = 0
-    private var tapping = false
+    private var instrument: InstrumentInput?
+    var receivingInput: Bool { instrument?.receiving == true }
+    private var monitorSource: AVAudioSourceNode?
 
     // Keep the graph stable during playback. Even silent takes follow the same clock
     // so changing solo, mute or the listening mode needs no transport restart.
@@ -54,26 +56,14 @@ final class StemMixer {
     }
 
     func capture(channel: Int) throws -> TakeCapture {
-        let node = engine.inputNode
-        let format = node.outputFormat(forBus: 0)
-        let index = (route?.inputOffset ?? 0) + channel - 1
-        guard !tapping, routeMatches, engine.isRunning, monitor != nil, index >= 0,
-              index < format.channelCount, format.sampleRate > 0,
-              format.commonFormat == .pcmFormatFloat32, !format.isInterleaved else {
-            throw PlaybackError(message: "녹음 입력 형식을 확인하세요.")
+        guard let instrument, routeMatches, engine.isRunning, monitor != nil else {
+            throw PlaybackError(message: "녹음 입력 장치를 확인하세요.")
         }
-        let capture = TakeCapture(rate: format.sampleRate, channel: index)
-        node.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, time in
-            capture.push(buffer, at: time)
-        }
-        tapping = true
-        return capture
+        return try instrument.bridge.beginCapture(channel: channel)
     }
 
     func removeCapture() {
-        guard tapping else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        tapping = false
+        instrument?.bridge.endCapture()
     }
 
     private let backingGain: Float = 0.25
@@ -271,47 +261,58 @@ final class StemMixer {
             throw PlaybackError(message: "입력 장치와 채널을 확인하세요.")
         }
         let device = HALBufferDevice(id: route.id)
-        let setting = MonitorBuffer(device)
-        buffer = setting
+        let systemUID = AudioDevice.defaultUID(input: false)
+        let system = AudioDevice.devices().first { $0.uid == systemUID }
+        if let system, route.canTuneBuffer(defaultMembers: system.members) {
+            buffer = MonitorBuffer(device)
+        }
         defer { if monitor == nil { restoreBuffer() } }
-        try await setting.request()
+        try await buffer?.request()
         try Task.checkCancellation()
         guard routeMatches else { throw PlaybackError(message: "오디오 장치가 변경되었습니다.") }
-        let input = engine.inputNode
-        let format = input.inputFormat(forBus: 0)
-        guard format.sampleRate > 0, Int(format.channelCount) == route.inputOffset + source.inputs,
-              let stereo = AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 2)
-        else { throw PlaybackError(message: "선택한 입력 채널을 열 수 없습니다.") }
-        let matrix = InstrumentMonitor(unit: unit, channels: Int(format.channelCount), offset: route.inputOffset)
-        engine.attach(unit)
-        engine.connect(input, to: unit, format: format)
-        engine.connect(unit, to: engine.mainMixerNode, format: stereo)
-        monitor = matrix
         do {
-            matrix.enableMeter()
-            engine.prepare()
-            // Open muted. Recording without monitoring must never enable the live path.
-            try matrix.route(channel: channel, gain: 0, outputVolume: 0)
-            do {
-                try engine.start()
-            } catch {
-                engine.stop()
-                guard routeMatches, setting.restore() else { throw error }
-                engine.prepare()
-                try engine.start()
-            }
-            guard routeMatches else { throw PlaybackError(message: "오디오 장치가 변경되었습니다.") }
-            device.logRunning()
+            try startInput(source, output: route.output, channel: channel, unit: unit)
         } catch {
-            engine.stop()
             disableMonitor()
-            throw error
+            guard routeMatches, buffer?.restore() == true else { throw error }
+            do { try startInput(source, output: route.output, channel: channel, unit: unit) }
+            catch { disableMonitor(); throw error }
         }
+        device.logRunning()
+    }
+
+    private func startInput(_ device: AudioDevice, output: AudioDevice, channel: Int, unit: AVAudioUnit) throws {
+        let input = try InstrumentInput(device: device, output: output, channel: channel)
+        let bridge = input.bridge
+        guard let mono = AVAudioFormat(standardFormatWithSampleRate: bridge.rate, channels: 1),
+              let stereo = AVAudioFormat(standardFormatWithSampleRate: bridge.rate, channels: 2) else {
+            throw PlaybackError(message: "입력 샘플레이트를 확인하세요.")
+        }
+        let source = bridge.makeSource(format: mono)
+        let matrix = InstrumentMonitor(unit: unit, channels: 1, bridge: bridge)
+        instrument = input
+        monitorSource = source
+        monitor = matrix
+        engine.attach(source)
+        engine.attach(unit)
+        engine.connect(source, to: unit, format: mono)
+        engine.connect(unit, to: engine.mainMixerNode, format: stereo)
+        matrix.enableMeter()
+        engine.prepare()
+        try matrix.route(channel: channel, gain: 0, outputVolume: 0)
+        try input.start()
+        try engine.start()
+        guard routeMatches else { throw PlaybackError(message: "오디오 장치가 변경되었습니다.") }
     }
 
     func disableMonitor() {
         guard let monitor else { return }
-        engine.disconnectNodeInput(monitor.unit)
+        instrument?.stop()
+        removeCapture()
+        instrument = nil
+        engine.stop()
+        if let monitorSource { engine.detach(monitorSource) }
+        monitorSource = nil
         engine.detach(monitor.unit)
         self.monitor = nil
     }
@@ -332,10 +333,9 @@ final class StemMixer {
         guard !engine.isInManualRenderingMode else { return }
         if route?.output == output, route?.input == input, routeMatches { return }
         guard !engine.isRunning else { throw PlaybackError(message: "재생을 정지하고 장치를 변경하세요.") }
-        if input != nil { _ = engine.inputNode }
         let next = try AudioRoute(output: output, input: input)
         let unit = engine.outputNode.auAudioUnit
-        guard next.valid else { throw PlaybackError(message: "입출력 구성을 확인할 수 없습니다. 같은 장치를 선택하세요.") }
+        guard next.valid else { throw PlaybackError(message: "입출력 장치 구성이 변경되었습니다. 장치를 다시 선택하세요.") }
         if unit.deviceID != next.id { try unit.setDeviceID(next.id) }
         route = next
         guard routeMatches else { throw PlaybackError(message: "선택한 장치를 연결할 수 없습니다.") }
@@ -344,9 +344,6 @@ final class StemMixer {
     func releaseRoute() {
         guard !engine.isRunning else { return }
         restoreBuffer()
-        if let route, route.id != route.output.id {
-            try? engine.outputNode.auAudioUnit.setDeviceID(route.output.id)
-        }
         route = nil
     }
 }

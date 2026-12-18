@@ -67,15 +67,18 @@ extension StemMixerTests {
                 }
                 try await wait()
                 precondition(session.message.contains(mode == "full" ? "공간" : "취소"), session.message)
+                precondition((session.problem != nil) == (mode == "full"))
                 precondition(!fm.fileExists(atPath: target.path))
             } else if mode == "copy" {
                 session.savePackage(to: target)
                 try await wait()
                 precondition(session.project?.folder.lastPathComponent == target.lastPathComponent, session.message)
+                precondition(session.problem == nil)
             } else {
                 session.savePackage(to: package)
                 try await wait()
                 precondition(session.message.contains("실패"))
+                precondition(session.problem?.detail == session.message)
             }
         }
         precondition(session.length == 529200 && session.mix.muted == [.bass] && session.mix.soloed == [.guitar])
