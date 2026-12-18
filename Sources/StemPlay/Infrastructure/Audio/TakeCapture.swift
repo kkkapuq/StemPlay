@@ -1,7 +1,7 @@
 import AVFoundation
 import Synchronization
 
-// One tap producer and one disk consumer. A full queue invalidates the take
+// One hardware producer and one disk consumer. A full queue invalidates the take
 // rather than silently moving later samples earlier in the song.
 final class TakeCapture: @unchecked Sendable {
     private final class Block {
@@ -31,18 +31,22 @@ final class TakeCapture: @unchecked Sendable {
             failed.store(true, ordering: .releasing)
             return
         }
+        push(data[channel], count: Int(buffer.frameLength), host: time.hostTime, sample: time.sampleTime)
+    }
+
+    func push(_ samples: UnsafePointer<Float>, count: Int, host: UInt64, sample: Int64) {
         var offset = 0
-        while offset < Int(buffer.frameLength) {
+        while offset < count {
             let index = written.load(ordering: .relaxed)
             guard index - read.load(ordering: .acquiring) < blocks.count else {
                 failed.store(true, ordering: .releasing)
                 return
             }
             let block = blocks[index % blocks.count]
-            block.count = min(8192, Int(buffer.frameLength) - offset)
-            block.host = time.hostTime + AVAudioTime.hostTime(forSeconds: Double(offset) / rate)
-            block.sample = time.sampleTime + Int64(offset)
-            block.samples.update(from: data[channel] + offset, count: block.count)
+            block.count = min(8192, count - offset)
+            block.host = offset == 0 ? host : host + AVAudioTime.hostTime(forSeconds: Double(offset) / rate)
+            block.sample = sample + Int64(offset)
+            block.samples.update(from: samples + offset, count: block.count)
             written.store(index + 1, ordering: .releasing)
             offset += block.count
         }

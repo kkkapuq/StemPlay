@@ -3,6 +3,10 @@ import AVFoundation
 @main
 enum StemMixerTests {
     @MainActor static func main() async throws {
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--multi-output-test" {
+            try await checkMultiOutput(URL(fileURLWithPath: CommandLine.arguments[2]))
+            return
+        }
         if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--import-test" {
             try await checkImport(mode: CommandLine.arguments[2], root: URL(fileURLWithPath: CommandLine.arguments[3]),
                                   source: URL(fileURLWithPath: CommandLine.arguments[4]))
@@ -41,6 +45,7 @@ enum StemMixerTests {
         precondition(SignalLevel(-100).segments == 0 && SignalLevel(-60).segments == 0)
         precondition(SignalLevel(-20).segments == 20 && SignalLevel(2).segments == 30)
         checkDevices()
+        try await checkIndependentAudio(folder)
         checkMasterVolume()
         try await checkMonitorBuffer()
         try await checkTakes(folder)

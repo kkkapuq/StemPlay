@@ -4,6 +4,8 @@
 
 ## 2026-12-18 진행 요약
 
+**[독립 입출력과 다중 출력 지원](ROADMAP.md#독립-입출력과-다중-출력-지원)** — 일반 앱에 구현했다. 기존 Mac의 다중 출력 기기로 무음 재생을 검증했고 Scarlett 입력 유닛 초기화와 합성 신호 시험을 통과했다. 사용자가 실제 OBS 송출이 정상이고 지연을 느끼지 못했다고 확인했다. 왕복 지연 수치는 측정하지 않았다.
+
 **[템포 따르기](ROADMAP.md#템포-따르기-검증)와 [다중 테이크 관리 C안](ROADMAP.md#다중-테이크-관리-c안)** 구현 및 오프라인 검증 완료. 사용자가 일반 앱에서 베이스 연주 중 템포 조절과 녹음이 정상 작동함을 확인했다.
 
 **현재 앱**은 음원을 가져와 6스템이 준비되면 곧바로 녹음할 수 있다. 테이크는 곡별로 자동 보존하며 `.stemplay` 문서 저장은 선택 사항이다. **C-2안의 파형·녹음 조작과 [반주 Master, 악기 출력, 테이크별 볼륨](ROADMAP.md#마스터-볼륨)을 구현했다.** [실기기 인수](ROADMAP.md#녹음-조작과-파형)는 남아 있다. M2 종합 검증과 MVP 인수도 남아 있다.
@@ -26,9 +28,11 @@
 
 ### 다음 세션 인수인계
 
+**독립 입출력 B안** — [기존 다중 출력과 OBS 사용법](../README.md#기존-다중-출력과-obs로-방송하기)을 따른다. Mac과 OBS의 장치 설정을 그대로 두고 일반 앱에서만 실제 인터페이스 입력과 물리 채널을 선택한다. 실제 송출은 사용자가 확인했다. 추가로 헤드폰과 OBS 양쪽의 음량 균형과 신호 중복, 악기 단독 녹음 정렬, 장시간 동기화와 장치 재연결을 확인한다. 이전 공유 입출력 엔진의 128프레임 실연 결과는 새 경로의 지연 측정값으로 사용할 수 없다.
+
 **템포 따르기** — [기본 속도](design/tempo-follow-off.png)와 [활성 상태](design/tempo-follow-on.png)를 구현했다. 사용자가 템포 조절과 녹음을 확인했다. 추가 검증 시 [사용법](../README.md#템포-따르기)에 따라 같은 구간을 기본 속도와 느린 템포에서 베이스로 녹음한다. 두 테이크를 겹쳐 들어 보고 재생 중 템포 변경, 녹음 당시 설정으로 복귀, 패키지 재개방과 모니터 독립성을 확인한다. 강세가 불규칙한 곡은 추정이 틀리거나 실패할 수 있다. 다음 개발 순서는 A–B 반복이다.
 
-이번 작업 전 기준은 `main`의 `6e92e63`이다. 시작 전에 `git status -sb`와 `git log -1 --oneline`으로 이후 변경을 확인한다. [개발 지침](../AGENTS.md)과 [실행법](../README.md)을 읽고 [요구사항](REQUIREMENTS.md)의 기능 번호를 아래 구현과 대조한다.
+독립 입출력 작업 전 기준은 `main`의 `268b603`이다. 시작 전에 `git status -sb`와 `git log -1 --oneline`으로 이후 변경을 확인한다. [개발 지침](../AGENTS.md)과 [실행법](../README.md)을 읽고 [요구사항](REQUIREMENTS.md)의 기능 번호를 아래 구현과 대조한다.
 
 **C-2와 마스터 볼륨** — 기획서·로드맵과 [채택 목업](design/main-screen-c2.png)은 `5e54cc6`으로 origin/main에 반영했다. [녹음 조작과 파형](ROADMAP.md#녹음-조작과-파형)은 일반 앱에 구현했다. 다음은 원곡과 패키지 양쪽에서 실제 베이스 연주 중 접기·펼치기, 반주 Master 0%에서 악기 모니터와 각 테이크의 음량이 독립적인지, 구간 종료와 저장·재생 위치가 정확한지 확인하는 일이다.
 
@@ -41,7 +45,7 @@
 | F01–F03 사전 분리 | [SongSeparator.start](../Sources/StemPlay/Infrastructure/AI/SongSeparator.swift), [separate](../Tools/M03/separate.py) | 모델의 여섯 역할을 각각 저장한다. 로컬 Python 실행기와 가중치 캐시에 의존한다. 새 Mac 설치 및 모델 누락은 M2에서 확인한다. |
 | F04–F05·N04 공통 재생 | [StemMixer.play](../Sources/StemPlay/Infrastructure/Audio/StemMixer.swift), [MixerState](../Sources/StemPlay/Domain/MixerState.swift) | 공통 시작 시각과 프레임을 사용한다. 512프레임에서 확인한 실기기 정렬 결과를 다른 버퍼에 적용할 때는 재확인이 필요하다. |
 | F06 장치·채널 | [AudioRoute](../Sources/StemPlay/Infrastructure/Audio/AudioDevice.swift), [채널 선택](../Sources/StemPlay/Presentation/StemPlayApp.swift) | 입력·출력 장치와 입력 채널을 선택한다. 출력은 첫 스테레오 쌍을 사용한다. F06의 ‘채널’에 별도 출력 쌍 선택까지 포함할지는 미확정이다. |
-| F07·N05 저지연 | [PlayerSession.startMonitor / endMonitor / resetRoute](../Sources/StemPlay/Application/PlayerSession.swift), [StemMixer.configure / releaseRoute](../Sources/StemPlay/Infrastructure/Audio/StemMixer.swift) | 장치 라우팅과 모니터링은 구현됐다. [MonitorBuffer](../Sources/StemPlay/Infrastructure/Audio/MonitorBuffer.swift)가 버퍼 선택과 조건부 복원을 담당한다. 일반 앱 실기기 확인은 남았다. [첫 작업의 완료 기준](ROADMAP.md#일반-앱-저지연-모니터링)을 따른다. |
+| F07·N05 저지연 | [PlayerSession.startMonitor / endMonitor / resetRoute](../Sources/StemPlay/Application/PlayerSession.swift), [StemMixer.configure / releaseRoute](../Sources/StemPlay/Infrastructure/Audio/StemMixer.swift) | 입력 전용 AUHAL과 다중 출력 재생을 분리했다. [MonitorBuffer](../Sources/StemPlay/Infrastructure/Audio/MonitorBuffer.swift)가 독립 단일 인터페이스의 버퍼 선택과 조건부 복원을 담당한다. 일반 앱 실기기 확인은 남았다. [첫 작업의 완료 기준](ROADMAP.md#일반-앱-저지연-모니터링)을 따른다. |
 | N03 실행 문맥 | [PlayerSession.flushSaves / beginOpen](../Sources/StemPlay/Application/PlayerSession.swift), [목표 구조](ARCHITECTURE.md) | 메인 액터에서 오디오 제어와 저장 큐 동기 대기가 일어난다. 실행 문맥 분리는 부분 구현이며 느린 저장소에서 실제 화면 멈춤 여부는 미측정이다. |
 | F09·N06 저장 | [ProjectStore](../Sources/StemPlay/Infrastructure/Storage/ProjectStore.swift), [복원 시험](../Tests/check_project_reuse.py), [용량 부족 시험](../Tests/check_disk_full.py) | v1은 6스템과 믹서를 보관하고 녹음하면 `practice.json`과 `takes/`를 추가한다. 원곡은 분리 중에만 복사한다. v2 패키지 별도 저장과 v1 보존을 [검증했다](../Tests/check_package.py). |
 | P1·P2 후속 기능 | [P2 인수 기준](REQUIREMENTS.md#p2-연습-프로젝트-인수-기준), [구현 순서](ROADMAP.md#구현-우선순위) | 패키지 저장·열기, 템포 조절과 녹음·테이크 재생을 구현했다. [파형과 접기·펼치기](../Sources/StemPlay/Presentation/TrackTimeline.swift)를 구현했다. 반복·효과는 미구현이다. |
@@ -57,6 +61,7 @@
 - [x] **B안 음량 분리** — Master는 6스템에만 연동하고 악기 출력과 테이크별 재생 음량을 독립적으로 저장한다. 실연 인수는 별도다.
 - [x] **[다중 테이크 관리 C안](ROADMAP.md#다중-테이크-관리-c안)** — 구현과 합성 입력 시험 완료. 실기기 인수는 별도다.
 - [x] **P2 연습 설정 구현** (템포 조절·녹음 실연 확인) — 음정을 유지하며 BPM 단위로 템포를 조절하고 녹음 당시 템포로 다시 듣는다.
+- [x] **독립 입출력 B안 구현** — 다중 출력 기기에 반주·테이크·악기를 한 번만 전달하고 선택한 악기 입력을 따로 녹음한다. 사용자가 실제 OBS 송출을 확인했다.
 - [ ] **P1 편의 기능** — A–B 반복, 이후 EQ와 Audio Unit 효과를 구현한다.
 
 ### 후순위 — 원인 분석과 종합 검증
@@ -110,6 +115,7 @@
 | D026 | 피치 조절을 제외하고 재생 속도는 BPM으로 표시·조절 | 2026-12-17 사용자 확정 | D008의 피치 계획을 갱신한다. 원래 음정을 유지한다. |
 | D027 | 기본 재생은 원래 속도를 유지하고 사용자가 활성화할 때만 목표 BPM을 적용한다. | 사용자 확정 | 원곡 BPM 표시와 복귀 버튼을 제외한다. 스위치를 끄면 기본 속도로 돌아간다. |
 | D028 | 템포 따르기 화면 채택, 기준 BPM은 기기 안에서 분석하고 화면에 표시하지 않는다. | 사용자 확정 | 첫 활성화 시 분석한다. 첫 목표 90 BPM, 기본 속도의 0.5~1.5배 제한과 테이크별 재생 배율 변환은 이번 구현에서 정했다. |
+| D029 | 시스템 사운드와 OBS 설정을 유지하고 StemPlay에서 악기 입력과 다중 출력을 독립적으로 처리 | 2026-12-18 사용자 확정 | F06·F07·N05 확장. A–B 반복에 앞서 진행하며 기존 다중 출력의 버퍼와 구성을 유지한다. |
 
 ## 미해결 항목
 
@@ -418,3 +424,18 @@ M2 Pro·16 GiB·macOS 26.6.2, Scarlett Solo 4th Gen USB, 44.1 kHz. StemPlay 실�
 - `Tests/check_import.py`, `Tests/check_package.py --disk`, `Tests/check_project_reuse.py`, `Tests/check_disk_full.py` 통과. 네 가지 형식의 가져오기·두 테이크·복원, 패키지 이동·취소, 이전 작업 재사용 및 공간 부족 시 보존을 확인했다.
 - 일반 앱에서 베이스를 연주한 사용자가 템포 조절과 녹음의 정상 동작을 확인했다. 장치별 전환 음질·지연과 장시간 변속 정렬, VoiceOver 검증은 남아 있다.
 - [피치·속도 초안](design/pitch-speed.png)과 [BPM 조절 초안](design/tempo-bpm.png)은 설계 이력으로 보관한다. 채택한 화면은 [기본 속도](design/tempo-follow-off.png)와 [템포 따르기](design/tempo-follow-on.png)다.
+
+## 2026-12-18 독립 입출력과 다중 출력 지원
+
+- 기존 StemPlay의 Core Audio 로그에서 입력 0채널인 다중 출력 기기를 입력과 출력이 모두 활성화된 상태로 열다가 거부된 사실을 확인했다. [InstrumentInput](../Sources/StemPlay/Infrastructure/Audio/InstrumentInput.swift)에서 입력만 열고 [InstrumentBridge](../Sources/StemPlay/Infrastructure/Audio/InstrumentBridge.swift)를 통해 모니터 신호만 출력 엔진에 보낸다. 앱이 만들던 중첩 통합 기기를 제거했다.
+- M2 Pro · 16 GiB · macOS 26.6.2. 기본 입력 BlackHole 16ch, 기본 출력 다중 출력 기기(Scarlett Solo 4th Gen 주 장치, BlackHole 드리프트 보정 켬). 44.1 kHz · 512프레임. 기존 35초 시험용 6스템 사용. 새 추론 없이 재생했다.
+- `.build/StemMixerTests --multi-output-test .build/m03/six` 통과. 실제 Scarlett 4채널 입력 전용 AUHAL을 초기화한 뒤 시작 없이 해제했다. 시스템 기본 및 직접 지정한 다중 출력으로 무음 재생·탐색·재개, 기본 가상 입력 차단과 반주 유지, 시험 전후 기본 입출력·구성원·버퍼 유지를 확인했다.
+- [독립 입출력 시험](../Tests/StemPlayTests/IndependentAudioTests.swift)에서 합성 4채널 선택, 순환 버퍼 부족·초과 복구, ±200 ppm 클록 차이(방향별 512프레임 6,000회), 44.1 → 48 kHz 모니터 출력과 음량 제어, 44.1 kHz 원본 10,584프레임 보존을 확인했다. 별도 클록에서 느린 입력이 한 블록 늦어지면 약 29초에 발생하던 합성 신호 누락은 버퍼 잔량 목표를 조정한 뒤 같은 시험에서 재발하지 않았다.
+- [구간 녹음 시험](../Tests/StemPlayTests/TimelineTests.swift)에서 입력 준비가 실패한 경우 v1과 v2 모두 재생하던 위치에서 이어지고 테이크 두 개가 유지됐다.
+- `make build test`, `.build/StemMixerTests --long`, `Tests/check_import.py`, `Tests/check_package.py` 통과. 10분·20회 탐색은 오프라인 반주 시험이다. 물리 재연결, 장시간 드리프트와 정량 지연 측정은 남아 있다.
+- 사용자가 실제 OBS 송출이 정상이고 지연을 느끼지 못했다고 확인했다. 입력 신호에 비해 연주자에게 들리는 모니터 소리가 작다는 피드백이 있었다. [모니터 음량 조절 방법](../README.md#기존-다중-출력과-obs로-방송하기)을 추가했다.
+
+## 2026-12-18 오류 팝업
+
+- 헤더 두 줄에서 잘리던 [오류 안내](UI_UX.md#오류-팝업)를 창에 연결된 시트로 분리했다. 가상 입력 경고에는 선택한 장치 이름과 StemPlay의 악기 입력 변경 방법을 표시한다. 시스템·OBS 설정과 피드백 방지 조건은 유지한다.
+- 임시 SwiftUI 창에서 모의 BlackHole 경고와 긴 본문을 확인했다. 중복 제거·확인 후 재시도·오류 순서와 저장 실패·취소·성공 분기를 시험했다. 실사용 중 클립보드 복사와 VoiceOver는 미확인이다.

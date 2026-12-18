@@ -33,7 +33,7 @@ private struct PlayerView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(session.opening?.lastPathComponent ?? session.title)
                         .font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-                    if session.opening == nil && !session.message.isEmpty {
+                    if session.opening == nil && session.problem == nil && !session.message.isEmpty {
                         Text(session.message).font(.subheadline).foregroundStyle(.secondary)
                             .lineLimit(2).help(session.message)
                     } else {
@@ -126,6 +126,16 @@ private struct PlayerView: View {
         .frame(minWidth: 820, minHeight: 660)
         .background(Color(red: 0.15, green: 0.15, blue: 0.17))
         .preferredColorScheme(.dark)
+        .sheet(isPresented: Binding(
+            get: { session.problem != nil },
+            set: { if !$0 { session.acknowledgeProblem() } }
+        )) {
+            if let problem = session.problem {
+                ProblemDialog(problem: problem, acknowledge: session.acknowledgeProblem)
+                    .id(problem)
+                    .interactiveDismissDisabled()
+            }
+        }
         .onAppear {
             NSApp.activate(ignoringOtherApps: true)
             if session.directory == nil, CommandLine.arguments.count == 2 {
@@ -186,6 +196,48 @@ private struct PlayerView: View {
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         if project { session.openProject(url) } else { session.importSong(url) }
+    }
+}
+
+private struct ProblemDialog: View {
+    let problem: PlayerSession.Problem
+    let acknowledge: () -> Void
+
+    private var details: some View {
+        Text(verbatim: problem.detail)
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.title2).foregroundStyle(.yellow).accessibilityHidden(true)
+                Text(problem.title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+            }
+            ViewThatFits(in: .vertical) {
+                details
+                ScrollView { details.padding(.trailing, 12) }.frame(height: 220)
+            }
+            .frame(maxHeight: 220)
+            HStack {
+                Button("내용 복사") {
+                    let clipboard = NSPasteboard.general
+                    clipboard.clearContents()
+                    clipboard.setString(problem.title + "\n" + problem.detail, forType: .string)
+                }
+                Spacer()
+                Button("확인", action: acknowledge).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24)
+        .frame(width: 440)
+        .background(Color(red: 0.17, green: 0.17, blue: 0.19))
+        .fixedSize(horizontal: false, vertical: true)
+        .onExitCommand(perform: acknowledge)
     }
 }
 
