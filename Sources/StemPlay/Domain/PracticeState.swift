@@ -3,6 +3,7 @@ typealias RecordedTake = PracticeState.Take
 struct PracticeState: Codable, Equatable {
     var semitones = 0
     var speed = 1.0
+    var tempo: Tempo?
     var takes: [Take] = []
     var selectedPath: String?
     var simultaneous: Bool?
@@ -16,6 +17,7 @@ struct PracticeState: Codable, Equatable {
         let startFrame: Int64
         let semitones: Int
         let speed: Double
+        var recordedBPM: Int?
         var playbackVolume: Float?
         var placement: Int64?
         var removed: Bool?
@@ -30,7 +32,7 @@ extension RecordedTake {
     var volume: Float { playbackVolume ?? 1 }
 
     func duration(at songRate: Double) -> Int64 {
-        Int64((Double(frames) * songRate / rate).rounded())
+        Int64((Double(frames) * songRate * speed / rate).rounded())
     }
 
     func constrained(_ frame: Int64, length: Int64, rate songRate: Double) -> Int64 {

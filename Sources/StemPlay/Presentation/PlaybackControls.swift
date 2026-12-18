@@ -55,7 +55,7 @@ struct PlaybackControls: View {
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel(recordAction).help(recordAction)
-                    .disabled(!session.recording && (session.project == nil || session.takeBusy ||
+                    .disabled(!session.recording && (session.project == nil || session.takeBusy || session.analyzingTempo ||
                               session.monitorPending || session.preparingOutput))
                     Button {
                         if session.playing { session.pause() } else { session.play() }

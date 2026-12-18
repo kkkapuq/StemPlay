@@ -180,6 +180,67 @@ final class PlayerSession {
         message = "오디오 구성이 변경되었습니다. 장치를 확인하고 다시 시작하세요."
     }
 
+    private var tempoTask: Task<Void, Never>?
+    var analyzingTempo: Bool { tempoTask != nil }
+    var tempo: Tempo? { project?.practice.tempo }
+    var followsTempo: Bool { tempo?.enabled == true }
+    var playbackSpeed: Double { project?.practice.speed ?? 1 }
+
+    private func cancelTempoAnalysis() {
+        tempoTask?.cancel()
+        tempoTask = nil
+    }
+
+    func setTempoFollowing(_ enabled: Bool) {
+        if !enabled { cancelTempoAnalysis() }
+        guard canEdit, enabled != followsTempo, !analyzingTempo, let directory else { return }
+        if var saved = tempo {
+            saved.enabled = enabled
+            applyTempo(saved)
+            return
+        }
+        guard enabled else { return }
+        tempoTask = Task(priority: .utility) { [weak self] in
+            do {
+                let reference = try await TempoAnalyzer.estimate(in: directory)
+                guard let self, !Task.isCancelled else { return }
+                self.tempoTask = nil
+                guard self.directory == directory, self.canEdit else { return }
+                self.applyTempo(Tempo(reference: reference))
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.tempoTask = nil
+                self.message = "템포 분석 실패 · " + error.localizedDescription
+            }
+        }
+    }
+
+    func setTempoBPM(_ value: Int) {
+        guard canEdit, var setting = tempo, setting.enabled else { return }
+        setting.target = setting.clamped(value)
+        applyTempo(setting)
+    }
+
+    func restoreTempo(of index: Int) {
+        guard canEdit, visible(index), !analyzingTempo, var setting = tempo else { return }
+        let recorded = takes[index].recordedBPM
+        setting.enabled = recorded != nil
+        if let recorded { setting.target = recorded }
+        applyTempo(setting)
+    }
+
+    private func applyTempo(_ setting: Tempo) {
+        guard setting.valid, setting != tempo else { return }
+        let resume = playing
+        if resume { pause() }
+        updatePractice {
+            $0.tempo = setting
+            $0.speed = setting.speed
+        }
+        message = ""
+        if resume { play() }
+    }
+
     var takes: [RecordedTake] { project?.practice.takes ?? [] }
     var selectedTake: Int? { project?.practice.selection }
     var simultaneous: Bool { project?.practice.simultaneous == true }
@@ -342,7 +403,7 @@ final class PlayerSession {
     }
 
     func startRecording(using prepare: @escaping @MainActor () async throws -> TakeCapture) {
-        guard !takeBusy, !monitorPending, !preparingOutput, opening == nil,
+        guard !takeBusy, !analyzingTempo, !monitorPending, !preparingOutput, opening == nil,
               let source = project else { return }
         if playing { pause() }
         let origin = recordingRange?.lowerBound ?? (position == length ? 0 : position)
@@ -419,6 +480,7 @@ final class PlayerSession {
     }
 
     func shutdown() {
+        cancelTempoAnalysis()
         recordTask?.cancel()
         mixer.removeCapture()
         cancelImport()
@@ -455,6 +517,7 @@ final class PlayerSession {
 
     func savePackage(to destination: URL) {
         guard !takeBusy, opening == nil, let source = project else { return }
+        cancelTempoAnalysis()
         stop()
         opening = destination
         phase = "연습 프로젝트 저장 중…"
@@ -477,6 +540,7 @@ final class PlayerSession {
 
     private func beginOpen(_ url: URL, manifest: Bool) {
         guard !takeBusy, opening == nil else { return }
+        cancelTempoAnalysis()
         stop()
         flushSaves()
         opening = url
@@ -564,6 +628,7 @@ final class PlayerSession {
     }
 
     func loadFolder(_ url: URL, name: String? = nil) {
+        cancelTempoAnalysis()
         stop()
         do {
             try mixer.load(url)
@@ -653,12 +718,12 @@ final class PlayerSession {
     private func schedulePlayback(recordingUntil end: Int64? = nil) throws {
         let id = UUID()
         generation = id
-        try mixer.play(from: position, recordingUntil: end) { [weak self] in
+        try mixer.play(from: position, recordingUntil: end, speed: playbackSpeed) { [weak self] in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == id else { return }
                 if let end {
                     // The callback can arrive after the final sample. Trim by song time.
-                    let duration = Double(end - self.captureStart) / self.sampleRate
+                    let duration = Double(end - self.captureStart) / (self.sampleRate * self.playbackSpeed)
                     let host = self.mixer.scheduledHost + AVAudioTime.hostTime(forSeconds: duration)
                     self.halt(at: self.captureStart, captureEnd: host)
                 } else {

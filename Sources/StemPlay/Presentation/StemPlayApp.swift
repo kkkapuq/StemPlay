@@ -33,16 +33,22 @@ private struct PlayerView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(session.opening?.lastPathComponent ?? session.title)
                         .font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-                    Text(session.opening != nil ? (session.cancelling ? "취소 중…" : session.phase) : session.directory == nil ? "원곡을 열어 연습을 시작하세요" :
-                            (session.recording ? "6 stems · 녹음 중" : session.playing ? "6 stems · 재생 중" :
-                                session.paused ? "6 stems · 일시정지" : "6 stems · 재생 준비"))
-                        .font(.subheadline).foregroundStyle(.secondary)
+                    if session.opening == nil && !session.message.isEmpty {
+                        Text(session.message).font(.subheadline).foregroundStyle(.secondary)
+                            .lineLimit(2).help(session.message)
+                    } else {
+                        Text(session.opening != nil ? (session.cancelling ? "취소 중…" : session.phase) : session.directory == nil ? "원곡을 열어 연습을 시작하세요" :
+                                (session.recording ? "6 stems · 녹음 중" : session.playing ? "6 stems · 재생 중" :
+                                    session.paused ? "6 stems · 일시정지" : "6 stems · 재생 준비"))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
                 }
-                Spacer()
-                if !session.message.isEmpty {
-                    Text(session.message).font(.subheadline).foregroundStyle(.secondary)
-                        .multilineTextAlignment(.trailing).lineLimit(2)
-                        .frame(maxWidth: 340, alignment: .trailing).help(session.message)
+                .frame(minWidth: 140, maxWidth: 330, alignment: .leading)
+                .layoutPriority(1)
+                Spacer(minLength: 0)
+                if session.opening == nil {
+                    TempoControls(session: session).layoutPriority(2)
+                    Spacer(minLength: 0)
                 }
                 if session.opening != nil {
                     ProgressView().controlSize(.small)
@@ -57,6 +63,7 @@ private struct PlayerView: View {
                     } label: {
                         Label("원곡 열기…", systemImage: "folder")
                     } primaryAction: { choose(project: false) }
+                    .fixedSize()
                     .disabled(session.takeBusy)
                 }
             }

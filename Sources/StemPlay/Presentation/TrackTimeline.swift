@@ -165,6 +165,49 @@ struct TrackTimeline: View {
         }
     }
 
+    private func clipTitle(_ index: Int, take: RecordedTake, clipWidth: CGFloat, scale: CGFloat) -> some View {
+        HStack(spacing: 5) {
+            VStack(spacing: 2) {
+                ForEach(0..<2) { _ in
+                    HStack(spacing: 2) {
+                        ForEach(0..<3) { _ in Circle().frame(width: 2, height: 2) }
+                    }
+                }
+            }
+            Text("테이크 " + String(index + 1)).lineLimit(1).fixedSize()
+            if let bpm = take.recordedBPM, clipWidth >= 134 {
+                Spacer(minLength: 0)
+                Text(String(bpm) + " BPM").monospacedDigit().foregroundStyle(.white.opacity(0.85))
+            }
+        }
+        .font(.caption.weight(.semibold)).padding(.horizontal, 6)
+        .frame(width: clipWidth, height: 20, alignment: .leading).clipped()
+        .background(.purple.opacity(0.48)).contentShape(Rectangle())
+        .gesture(move(index, take: take, scale: scale))
+        .onHover { inside in
+            if inside && session.canEdit {
+                titleHover = index
+                NSCursor.openHand.set()
+            } else if titleHover == index {
+                titleHover = nil
+                NSCursor.arrow.set()
+            }
+        }
+        .help("제목 줄을 드래그해 이동 · Esc로 취소")
+    }
+
+    @ViewBuilder private func clipMenu(_ index: Int, take: RecordedTake) -> some View {
+        if session.tempo != nil {
+            Button(take.recordedBPM.map { "녹음 템포로 맞추기 · " + String($0) + " BPM" } ?? "녹음 템포로 맞추기 · 기본 속도") {
+                session.restoreTempo(of: index)
+            }
+            .disabled(!session.canEdit || session.analyzingTempo)
+            Divider()
+        }
+        Button("테이크 삭제", role: .destructive) { session.deleteTake(index) }
+            .disabled(!session.canEdit)
+    }
+
     private func takeRow(_ index: Int, take: RecordedTake, left: CGFloat, width: CGFloat) -> some View {
         let scale = width / CGFloat(max(1, session.length))
         let start = moving.flatMap { $0.index == index ? $0.start : nil } ?? take.position
@@ -179,30 +222,7 @@ struct TrackTimeline: View {
             ZStack(alignment: .leading) {
                 Color.clear.contentShape(Rectangle()).gesture(seek(width))
                 VStack(spacing: 0) {
-                    HStack(spacing: 5) {
-                        VStack(spacing: 2) {
-                            ForEach(0..<2) { _ in
-                                HStack(spacing: 2) {
-                                    ForEach(0..<3) { _ in Circle().frame(width: 2, height: 2) }
-                                }
-                            }
-                        }
-                        Text("테이크 " + String(index + 1)).lineLimit(1).fixedSize()
-                    }
-                    .font(.caption.weight(.semibold)).padding(.horizontal, 6)
-                    .frame(width: clipWidth, height: 20, alignment: .leading).clipped()
-                    .background(.purple.opacity(0.48)).contentShape(Rectangle())
-                    .gesture(move(index, take: take, scale: scale))
-                    .onHover { inside in
-                        if inside && session.canEdit {
-                            titleHover = index
-                            NSCursor.openHand.set()
-                        } else if titleHover == index {
-                            titleHover = nil
-                            NSCursor.arrow.set()
-                        }
-                    }
-                    .help("제목 줄을 드래그해 이동 · Esc로 취소")
+                    clipTitle(index, take: take, clipWidth: clipWidth, scale: scale)
                     TakeWaveform(url: session.project?.folder.appendingPathComponent(take.path))
                         .contentShape(Rectangle()).gesture(seek(width, clip: index, offset: x))
                 }
@@ -210,10 +230,7 @@ struct TrackTimeline: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .opacity(session.audibleTakes.contains(take.path) ? 1 : 0.5)
                 .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.white.opacity(selected ? 1 : 0.15), lineWidth: selected ? 2 : 1).allowsHitTesting(false) }
-                .contextMenu {
-                    Button("테이크 삭제", role: .destructive) { session.deleteTake(index) }
-                        .disabled(!session.canEdit)
-                }
+                .contextMenu { clipMenu(index, take: take) }
                 .focusable().focusEffectDisabled().focused($focus, equals: index)
                 .onDeleteCommand {
                     if focus == index && selected { session.deleteTake(index) }

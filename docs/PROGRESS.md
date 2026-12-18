@@ -1,10 +1,10 @@
 # 개발 진행 상황 및 의사결정 기록
 
-최종 갱신: 2026-12-17 (Asia/Seoul)
+최종 갱신: 2026-12-18 (Asia/Seoul)
 
-## 2026-12-17 진행 요약
+## 2026-12-18 진행 요약
 
-**[다중 테이크 관리 C안](ROADMAP.md#다중-테이크-관리-c안)** 구현 및 오프라인 검증 완료. 실제 연주 인수 대기.
+**[템포 따르기](ROADMAP.md#템포-따르기-검증)와 [다중 테이크 관리 C안](ROADMAP.md#다중-테이크-관리-c안)** 구현 및 오프라인 검증 완료. 사용자가 일반 앱에서 베이스 연주 중 템포 조절과 녹음이 정상 작동함을 확인했다.
 
 **현재 앱**은 음원을 가져와 6스템이 준비되면 곧바로 녹음할 수 있다. 테이크는 곡별로 자동 보존하며 `.stemplay` 문서 저장은 선택 사항이다. **C-2안의 파형·녹음 조작과 [반주 Master, 악기 출력, 테이크별 볼륨](ROADMAP.md#마스터-볼륨)을 구현했다.** [실기기 인수](ROADMAP.md#녹음-조작과-파형)는 남아 있다. M2 종합 검증과 MVP 인수도 남아 있다.
 
@@ -22,10 +22,13 @@
 | 1× 녹음·다시 듣기 | 합성 입력 두 테이크와 선택 상태 복원, 탐색·재개 및 입력 불연속 시험 통과 | 실제 악기 녹음 정렬은 미검증 |
 | C-2 파형·구간 | [합성 시험](../Tests/StemPlayTests/TimelineTests.swift)에서 6개 신호, 구간 종료, 녹음 중 믹서 변경과 재개방 확인 | 임시 SwiftUI 창에서 접기·펼치기와 선택 조작 확인. 실제 연주·VoiceOver 대기 |
 | 다중 테이크 | [오프라인 시험](../Tests/StemPlayTests/MultiTakeTests.swift)에서 3개 테이크, 샘플레이트 혼합, 배치 이동과 삭제·복원, 저장 실패 및 v1·v2 검증 | 실제 연주 정렬과 VoiceOver 대기 |
+| 템포 따르기 | [합성 시험](../Tests/StemPlayTests/TempoTests.swift)에서 120 BPM 기준 12초를 90 BPM 16초, 180 BPM 8초로 변환하고 440 Hz와 24박 유지. 서로 다른 속도의 두 테이크 동시 재생, v1·v2 복원 통과 | 템포 조절·녹음 실연 확인. 실제 곡 추정 정확도와 장치별 정렬 검증 대기 |
 
 ### 다음 세션 인수인계
 
-저지연 구현 직전 기준은 `main`의 `bcee553`이다. 시작 전에 `git status -sb`와 `git log -1 --oneline`으로 이후 변경을 확인한다. [개발 지침](../AGENTS.md)과 [실행법](../README.md)을 읽고 [요구사항](REQUIREMENTS.md)의 기능 번호를 아래 구현과 대조한다.
+**템포 따르기** — [기본 속도](design/tempo-follow-off.png)와 [활성 상태](design/tempo-follow-on.png)를 구현했다. 사용자가 템포 조절과 녹음을 확인했다. 추가 검증 시 [사용법](../README.md#템포-따르기)에 따라 같은 구간을 기본 속도와 느린 템포에서 베이스로 녹음한다. 두 테이크를 겹쳐 들어 보고 재생 중 템포 변경, 녹음 당시 설정으로 복귀, 패키지 재개방과 모니터 독립성을 확인한다. 강세가 불규칙한 곡은 추정이 틀리거나 실패할 수 있다. 다음 개발 순서는 A–B 반복이다.
+
+이번 작업 전 기준은 `main`의 `6e92e63`이다. 시작 전에 `git status -sb`와 `git log -1 --oneline`으로 이후 변경을 확인한다. [개발 지침](../AGENTS.md)과 [실행법](../README.md)을 읽고 [요구사항](REQUIREMENTS.md)의 기능 번호를 아래 구현과 대조한다.
 
 **C-2와 마스터 볼륨** — 기획서·로드맵과 [채택 목업](design/main-screen-c2.png)은 `5e54cc6`으로 origin/main에 반영했다. [녹음 조작과 파형](ROADMAP.md#녹음-조작과-파형)은 일반 앱에 구현했다. 다음은 원곡과 패키지 양쪽에서 실제 베이스 연주 중 접기·펼치기, 반주 Master 0%에서 악기 모니터와 각 테이크의 음량이 독립적인지, 구간 종료와 저장·재생 위치가 정확한지 확인하는 일이다.
 
@@ -41,7 +44,7 @@
 | F07·N05 저지연 | [PlayerSession.startMonitor / endMonitor / resetRoute](../Sources/StemPlay/Application/PlayerSession.swift), [StemMixer.configure / releaseRoute](../Sources/StemPlay/Infrastructure/Audio/StemMixer.swift) | 장치 라우팅과 모니터링은 구현됐다. [MonitorBuffer](../Sources/StemPlay/Infrastructure/Audio/MonitorBuffer.swift)가 버퍼 선택과 조건부 복원을 담당한다. 일반 앱 실기기 확인은 남았다. [첫 작업의 완료 기준](ROADMAP.md#일반-앱-저지연-모니터링)을 따른다. |
 | N03 실행 문맥 | [PlayerSession.flushSaves / beginOpen](../Sources/StemPlay/Application/PlayerSession.swift), [목표 구조](ARCHITECTURE.md) | 메인 액터에서 오디오 제어와 저장 큐 동기 대기가 일어난다. 실행 문맥 분리는 부분 구현이며 느린 저장소에서 실제 화면 멈춤 여부는 미측정이다. |
 | F09·N06 저장 | [ProjectStore](../Sources/StemPlay/Infrastructure/Storage/ProjectStore.swift), [복원 시험](../Tests/check_project_reuse.py), [용량 부족 시험](../Tests/check_disk_full.py) | v1은 6스템과 믹서를 보관하고 녹음하면 `practice.json`과 `takes/`를 추가한다. 원곡은 분리 중에만 복사한다. v2 패키지 별도 저장과 v1 보존을 [검증했다](../Tests/check_package.py). |
-| P1·P2 후속 기능 | [P2 인수 기준](REQUIREMENTS.md#p2-연습-프로젝트-인수-기준), [구현 순서](ROADMAP.md#구현-우선순위) | 패키지 저장·열기와 1× 녹음·테이크 재생을 구현했다. [파형과 접기·펼치기](../Sources/StemPlay/Presentation/TrackTimeline.swift)를 구현했다. 반복·효과, 피치 및 속도 조절은 미구현이다. |
+| P1·P2 후속 기능 | [P2 인수 기준](REQUIREMENTS.md#p2-연습-프로젝트-인수-기준), [구현 순서](ROADMAP.md#구현-우선순위) | 패키지 저장·열기, 템포 조절과 녹음·테이크 재생을 구현했다. [파형과 접기·펼치기](../Sources/StemPlay/Presentation/TrackTimeline.swift)를 구현했다. 반복·효과는 미구현이다. |
 
 변경 후에는 `make build test`와 `.build/StemMixerTests --long`으로 기존 재생·탐색·믹서 동작을 확인한다. 저장을 수정한 경우 README의 로컬 모델과 기존 35초 시험 음원이 준비된 환경에서 두 저장 시험을 실행한다. 오프라인 렌더 결과와 일반 앱 실연 결과는 각각 기록한다.
 
@@ -53,7 +56,7 @@
 - [x] **녹음 조작과 파형 · C-2안 구현** (실기기 인수 별도) — 지점·구간 녹음, 재생 왼쪽 녹음 아이콘, 녹음 중 볼륨 조절, 스템별 파형과 반주 접기·펼치기를 적용한다.
 - [x] **B안 음량 분리** — Master는 6스템에만 연동하고 악기 출력과 테이크별 재생 음량을 독립적으로 저장한다. 실연 인수는 별도다.
 - [x] **[다중 테이크 관리 C안](ROADMAP.md#다중-테이크-관리-c안)** — 구현과 합성 입력 시험 완료. 실기기 인수는 별도다.
-- [ ] **P2 연습 설정** — 피치·속도를 독립 조절하고 녹음 당시 설정으로 다시 듣는다.
+- [x] **P2 연습 설정 구현** (템포 조절·녹음 실연 확인) — 음정을 유지하며 BPM 단위로 템포를 조절하고 녹음 당시 템포로 다시 듣는다.
 - [ ] **P1 편의 기능** — A–B 반복, 이후 EQ와 Audio Unit 효과를 구현한다.
 
 ### 후순위 — 원인 분석과 종합 검증
@@ -104,6 +107,9 @@
 | D023 | B안 · 반주 Master와 실시간 악기 출력, 테이크별 재생 음량 분리 | 2026-12-17 사용자 확정 | 기존 최종 출력 조절 시 베이스 모니터 음량까지 바뀌었다. Master의 적용 범위를 반주 6스템으로 제한한다. |
 | D024 | [다중 테이크 관리 C안](TAKE_EDITING.md) · 단일 및 동시 재생, 테이크별 볼륨·Mute·Solo, 블록 이동·삭제 | 2026-12-17 사용자 범위 확정 | 목업 작성 후 구현 승인. 삭제와 드래그는 D025를 따른다. |
 | D025 | ⌫·우클릭 메뉴·휴지통으로 블록 제거, 일반 드래그 탐색, 제목 줄 이동, 시간 눈금 Shift+드래그로만 구간 설정 | 2026-12-17 사용자 확정 | D020의 자동 종료는 유지한다. 원본 WAV를 보존하고 현재 프로젝트에서 ⌘Z를 지원한다. |
+| D026 | 피치 조절을 제외하고 재생 속도는 BPM으로 표시·조절 | 2026-12-17 사용자 확정 | D008의 피치 계획을 갱신한다. 원래 음정을 유지한다. |
+| D027 | 기본 재생은 원래 속도를 유지하고 사용자가 활성화할 때만 목표 BPM을 적용한다. | 사용자 확정 | 원곡 BPM 표시와 복귀 버튼을 제외한다. 스위치를 끄면 기본 속도로 돌아간다. |
+| D028 | 템포 따르기 화면 채택, 기준 BPM은 기기 안에서 분석하고 화면에 표시하지 않는다. | 사용자 확정 | 첫 활성화 시 분석한다. 첫 목표 90 BPM, 기본 속도의 0.5~1.5배 제한과 테이크별 재생 배율 변환은 이번 구현에서 정했다. |
 
 ## 미해결 항목
 
@@ -402,4 +408,13 @@ M2 Pro·16 GiB·macOS 26.6.2, Scarlett Solo 4th Gen USB, 44.1 kHz. StemPlay 실�
 - 임시 SwiftUI 창에서 820×660pt, 1080×760pt 표시를 확인했다. 큰 창에서 보라색 블록 클릭, 본문 드래그, 제목 줄 이동, 반주 양방향 탐색, 눈금의 일반·Shift 드래그를 구분했다. ⌫와 선택 행의 휴지통으로 2번만 사라지고 실행 취소로 돌아왔다. 우클릭 메뉴의 삭제 동작 후 저장된 제거 상태는 순서대로 false, true, false였다.
 - `Tests/check_import.py`, `Tests/check_project_reuse.py`, `Tests/check_package.py --disk`, `Tests/check_disk_full.py` 통과. WAV·MP3·M4A·MP4, 이전 작업 재사용, 패키지 이동·재개방, 손상 거부와 디스크 공간 부족을 검사했다.
 - 사용자가 일반 앱에서 Backspace(⌫)로 삭제, ⌘Z로 복원, 우클릭 메뉴로 삭제하는 동작을 직접 확인했다.
-- 남은 확인은 실연과 장치별 정렬, 실제 포인터로 미선택 행의 휴지통 표시, Esc로 이동 취소, 다른 컨트롤 포커스 및 VoiceOver 동작이다. 다음 기능은 [반주 피치와 속도 독립 조절](ROADMAP.md#p2-개발-순서와-완료-기준)이다.
+- 남은 확인은 실연과 장치별 정렬, 실제 포인터로 미선택 행의 휴지통 표시, Esc로 이동 취소, 다른 컨트롤 포커스 및 VoiceOver 동작이다. 다음 기능은 [BPM 단위 템포 조절](ROADMAP.md#p2-개발-순서와-완료-기준)이다.
+
+## 2026-12-18 템포 따르기
+
+- [TempoAnalyzer](../Sources/StemPlay/Infrastructure/Audio/TempoAnalyzer.swift)에서 드럼을 먼저 분석하고 불확실하면 6스템의 반복 패턴을 확인한다. 로컬 시험곡에서 활성화를 확인했다. 실제 원곡의 기준 BPM과 대조하지는 않았다.
+- `make build test`와 `.build/StemMixerTests --long` 통과. 무음·분석 취소, 녹음 중 템포 고정, 지연 입력과 구간 종료, 동시 재생, 녹음 당시 템포 복귀와 잘못된 메타데이터 거부를 확인했다. 10분 동기화 및 20회 탐색 시험은 기본 속도에서 수행했다.
+- 임시 SwiftUI 창에서 820×660과 1080×760의 두 상태를 확인했다. 스위치로 활성화하고 버튼으로 90 → 91 → 90 BPM 변화를 확인했다. 슬라이더의 값 변경 동작으로 138 BPM 적용 후 스위치를 끄면 기본 속도로 돌아왔다. 실제 마우스 드래그와 키보드 입력은 미검증이다.
+- `Tests/check_import.py`, `Tests/check_package.py --disk`, `Tests/check_project_reuse.py`, `Tests/check_disk_full.py` 통과. 네 가지 형식의 가져오기·두 테이크·복원, 패키지 이동·취소, 이전 작업 재사용 및 공간 부족 시 보존을 확인했다.
+- 일반 앱에서 베이스를 연주한 사용자가 템포 조절과 녹음의 정상 동작을 확인했다. 장치별 전환 음질·지연과 장시간 변속 정렬, VoiceOver 검증은 남아 있다.
+- [피치·속도 초안](design/pitch-speed.png)과 [BPM 조절 초안](design/tempo-bpm.png)은 설계 이력으로 보관한다. 채택한 화면은 [기본 속도](design/tempo-follow-off.png)와 [템포 따르기](design/tempo-follow-on.png)다.

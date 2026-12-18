@@ -131,25 +131,34 @@ struct ProjectStore {
 
     private func validatePractice(_ project: SavedProject) throws {
         let practice = project.practice
-        guard practice.speed == 1, practice.semitones == 0 else {
+        guard practice.tempo?.valid != false, practice.semitones == 0,
+              practice.speed == (practice.tempo?.speed ?? 1) else {
             throw PlaybackError(message: "지원하지 않는 연습 설정입니다.")
         }
         if !practice.takes.isEmpty { try checkPath(project.folder.appendingPathComponent("takes")) }
         var paths = Set<String>()
         for take in practice.takes {
             let id = (take.path as NSString).lastPathComponent
+            if let bpm = take.recordedBPM {
+                guard let tempo = practice.tempo, tempo.bounds.contains(bpm),
+                      take.speed == Double(bpm) / tempo.reference else {
+                    throw PlaybackError(message: "녹음 템포를 확인할 수 없습니다.")
+                }
+            } else if take.speed != 1 {
+                throw PlaybackError(message: "녹음 속도가 올바르지 않습니다.")
+            }
             guard let uuid = UUID(uuidString: (id as NSString).deletingPathExtension),
                   take.path == "takes/" + uuid.uuidString + ".wav", paths.insert(take.path).inserted,
                   take.startFrame >= 0, take.startFrame < (project.manifest.tracks["vocals"]?.frames ?? 0),
                   (0...1).contains(take.playbackVolume ?? 1),
-                  take.speed == 1, take.semitones == 0, take.frames > 0,
+                  take.semitones == 0, take.frames > 0,
                   take.frames <= Int64(UInt32.max) else {
                 throw PlaybackError(message: "잘못된 테이크 정보입니다.")
             }
             if let frame = take.placement {
                 guard let song = project.manifest.tracks["vocals"], take.rate > 0,
                       frame >= 0, frame < song.frames,
-                      Double(frame) + (Double(take.frames) * song.rate / take.rate).rounded() <= Double(song.frames)
+                      Double(frame) + (Double(take.frames) * song.rate * take.speed / take.rate).rounded() <= Double(song.frames)
                 else { throw PlaybackError(message: "테이크 배치가 곡 범위를 벗어났습니다.") }
             }
             let url = project.folder.appendingPathComponent(take.path)
@@ -272,16 +281,18 @@ extension ProjectStore {
         let id = UUID().uuidString
         let temp = directory.appendingPathComponent("." + id + ".wav")
         defer { try? fm.removeItem(at: temp) }
-        let limit = Int64((Double(end - songFrame) * capture.rate / song.rate).rounded())
+        let speed = project.practice.speed
+        let bpm = project.practice.tempo.flatMap { $0.enabled ? $0.target : nil }
+        let limit = Int64((Double(end - songFrame) * capture.rate / (song.rate * speed)).rounded())
         let offset = try await capture.write(to: temp, start: start, maxFrames: limit)
         let audio = try AVAudioFile(forReading: temp)
-        let position = songFrame + Int64((Double(offset) * song.rate / capture.rate).rounded())
+        let position = songFrame + Int64((Double(offset) * song.rate * speed / capture.rate).rounded())
         guard position < end, audio.length > 0, audio.length <= Int64(UInt32.max) else {
             throw PlaybackError(message: "테이크 길이를 확인하세요.")
         }
         let path = "takes/" + id + ".wav"
         let take = try RecordedTake(sha256: hash(temp), path: path, rate: capture.rate,
-                                    frames: audio.length, startFrame: position, semitones: 0, speed: 1)
+                                    frames: audio.length, startFrame: position, semitones: 0, speed: speed, recordedBPM: bpm)
         var saved = project
         saved.practice.takes.append(take)
         saved.practice.selectedPath = path
