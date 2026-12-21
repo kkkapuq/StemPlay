@@ -3,6 +3,8 @@ enum Stem: String, CaseIterable {
 }
 
 struct MixerState {
+    static let monitorVolumeRange: ClosedRange<Float> = 0...2
+
     private var volumes: [Stem: Float] = [:]
     private(set) var masterVolume: Float = 1
     private(set) var monitorVolume: Float = 1
@@ -28,7 +30,8 @@ struct MixerState {
     }
 
     mutating func setMonitorVolume(_ value: Float) {
-        monitorVolume = min(1, max(0, value))
+        let range = Self.monitorVolumeRange
+        monitorVolume = min(range.upperBound, max(range.lowerBound, value))
     }
 
     mutating func setVolume(_ value: Float, for stem: Stem) {

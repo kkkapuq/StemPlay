@@ -120,6 +120,13 @@ enum StemMixerTests {
 
     @MainActor static func checkMasterVolume() {
         let session = PlayerSession()
+        precondition(session.mix.monitorVolume == 1)
+        session.setMonitorVolume(-0.1)
+        precondition(session.mix.monitorVolume == 0)
+        session.setMonitorVolume(2.1)
+        precondition(session.mix.monitorVolume == 2 && !session.monitoring)
+        session.setMasterVolume(2)
+        precondition(session.mix.masterVolume == 1)
         let levels: [Float] = [0.85, 1, 0.8, 0.75, 0.65, 0.9]
         for (stem, level) in zip(Stem.allCases, levels) { session.setVolume(level, for: stem) }
         session.setMuted(true, for: .bass)
@@ -137,6 +144,7 @@ enum StemMixerTests {
         session.setLinkedVolume(0.9, for: .vocals)
         precondition(session.mix.volume(for: .piano) == 0.25 && session.mix.linkedVolume(for: .vocals) == 0.5)
         precondition(session.mix.volume(for: .other) == 0.9 && session.inputGain == 0.5)
+        precondition(session.mix.monitorVolume == 2 && !session.monitorClipping)
         precondition(session.mix.muted == [.bass] && session.mix.soloed == [.drums])
         print("PASS: Master 80% linked levels, zero, restoration, independent edit, Mute and Solo")
     }
@@ -341,6 +349,7 @@ enum StemMixerTests {
             }
         }
         try verify(master: 1, monitor: 1)
+        try verify(master: 0.5, monitor: 2)
         try verify(master: 0.5, monitor: 1)
         try verify(master: 0, monitor: 1)
         session.seek(to: 0)

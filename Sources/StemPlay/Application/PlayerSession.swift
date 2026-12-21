@@ -102,6 +102,7 @@ final class PlayerSession {
     private(set) var monitoring = false
     private(set) var inputDB: Float?
     private(set) var monitorDB: Float?
+    private(set) var monitorClipping = false
     private var monitorTask: Task<Void, Never>?
 
     var monitorPending: Bool { monitorTask != nil }
@@ -155,6 +156,7 @@ final class PlayerSession {
         if monitoring {
             inputDB = mixer.monitor?.inputLevel(channel: inputChannel)
             monitorDB = mixer.monitor?.outputLevel()
+            monitorClipping = mixer.monitor?.isOutputClipping() ?? false
         }
     }
 
@@ -566,6 +568,7 @@ final class PlayerSession {
         monitoring = false
         inputDB = nil
         monitorDB = nil
+        monitorClipping = false
         if !playing {
             routeInfo = nil
             mixer.stop()

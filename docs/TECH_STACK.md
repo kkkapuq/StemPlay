@@ -7,6 +7,7 @@
 | 언어·UI | Swift / SwiftUI · AppKit | 시간 눈금에서 마우스를 누른 시점의 Shift 상태를 NSView로 구분 | 기존안, 버전 미고정 |
 | 오디오 재생 | AVAudioEngine / AVAudioPlayerNode / AVAudioMixerNode | 스템·테이크·악기 모니터를 하나의 출력에서 합산 | 6스템은 10분 오프라인 동기화·20회 탐색 통과. 실기기 44.1 kHz·512프레임에서도 스템 간 최대 상대 오차 0프레임 확인. 녹음 테이크와 반주의 실기기 정렬은 미검증 |
 | 파형 | AVAudioFile · Accelerate/vDSP · SwiftUI Canvas | 별도 파일 핸들로 블록을 읽고 스템별 피크와 채널별 합산 피크를 계산한다. | 6스템 신호 구분, 모노 테이크 분할 읽기, 공통 시간축 렌더링 확인 |
+| 악기 모니터 | Core Audio Matrix Mixer | 기존 출력 게인을 2배까지 사용한다. 평균 미터와 별도로 출력 피크 홀드를 읽어 짧은 피크를 감지한다. | 오프라인 양쪽 채널 증폭·순간 피크 감지와 해제·녹음 원본 유지 확인. 증폭 실연 확인 대기 |
 | 장치 제어 | Core Audio · 입력 전용 AUHAL · AVAudioSourceNode | 다중 출력을 그대로 사용하고 입력과 출력 사이에 Swift Synchronization 기반 순환 버퍼 사용 | 다중 출력 기기에서 무음 재생·탐색·재개 확인. 사용자가 OBS 정상 송출과 체감 지연 없음을 확인했다. 왕복 지연 수치는 미측정 |
 | 디코딩 | AVFoundation | 로컬 음원 디코딩 및 포맷 처리 | WAV·MP3 직접 분리, MP4·M4A 첫 오디오 트랙을 AVAssetReader로 추출. 로컬 시험 파일 검증, 코덱별 호환성 추가 확인 |
 | AI | MLX + HTDemucs | Apple Silicon을 우선 활용하려는 기존 방향 | Python MLX 6스템 추론 확인 |

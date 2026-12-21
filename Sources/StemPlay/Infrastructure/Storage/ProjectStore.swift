@@ -105,7 +105,7 @@ struct ProjectStore {
         guard (0...1).contains(manifest.masterVolume ?? 1) else {
             throw PlaybackError(message: "저장된 마스터 볼륨이 유효 범위를 벗어났습니다.")
         }
-        guard (0...1).contains(manifest.monitorVolume ?? 1) else {
+        guard MixerState.monitorVolumeRange.contains(manifest.monitorVolume ?? 1) else {
             throw PlaybackError(message: "저장된 악기 출력 볼륨이 유효 범위를 벗어났습니다.")
         }
         try validatePractice(project)

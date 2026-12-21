@@ -52,6 +52,8 @@ with tempfile.TemporaryDirectory() as tmp:
     run("damaged")
     manifest.write_text(json.dumps(dict(json.loads(original), monitorVolume=-0.1)))
     run("damaged")
+    manifest.write_text(json.dumps(dict(json.loads(original), monitorVolume=2.01)))
+    run("damaged")
     manifest.write_text(json.dumps(dict(json.loads(original), schemaVersion=99)))
     run("damaged")
     manifest.write_bytes(original)

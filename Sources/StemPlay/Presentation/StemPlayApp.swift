@@ -102,11 +102,13 @@ private struct PlayerView: View {
                     .monospacedDigit().frame(width: 44, alignment: .trailing)
                 Divider().frame(height: 18)
                 Text("악기 출력").fixedSize()
-                VolumeSlider(level: session.mix.monitorVolume, set: session.setMonitorVolume)
+                VolumeSlider(level: session.mix.monitorVolume, set: session.setMonitorVolume,
+                             maximum: MixerState.monitorVolumeRange.upperBound)
                     .accessibilityLabel("악기 모니터 출력 볼륨")
-                    .help("Monitor ON일 때 직접 듣는 악기 소리만 조절합니다. 녹음에는 영향을 주지 않습니다.")
+                    .help("가운데는 100%, 최대 200%입니다. 다중 출력에서는 방송 음량도 함께 바뀝니다. 녹음 원본은 유지됩니다.")
                     .disabled(session.opening != nil)
                 Text(session.mix.monitorVolume.formatted(.percent.precision(.fractionLength(0))))
+                    .foregroundStyle(session.mix.monitorVolume > 1 ? Color.orange : Color.primary)
                     .monospacedDigit().frame(width: 44, alignment: .trailing)
                 InstrumentMeters(session: session).frame(minWidth: 200, maxWidth: 290)
             }
@@ -244,28 +246,37 @@ private struct ProblemDialog: View {
 struct VolumeSlider: View {
     let level: Float
     let set: (Float) -> Void
-    var color: Color = .blue
-    var inTrack = false
+    var maximum: Float = 1
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
-        // Keep native dragging, keyboard and VoiceOver behavior. Use the stored
-        // level for both the thumb and fill, including after a take switch.
-        Slider(value: Binding(get: { level }, set: set), in: 0...1)
-            .controlSize(inTrack ? .small : .regular)
+        // Keep the native slider for dragging, keyboard and VoiceOver.
+        Slider(value: Binding(get: { level }, set: set), in: 0...maximum)
             .overlay {
                 GeometryReader { geometry in
-                    let diameter: CGFloat = inTrack ? 14 : 18
-                    let x = max(0, geometry.size.width - diameter - 2) * CGFloat(level)
+                    let width = geometry.size.width
+                    let travel = max(0, width - 20) / CGFloat(maximum)
+                    let center = 10 + travel * CGFloat(level)
+                    let unity = 10 + travel
                     ZStack(alignment: .leading) {
-                        Capsule().fill(.white.opacity(0.14)).frame(height: 6)
-                        Capsule().fill(color).frame(width: x + diameter / 2, height: 6)
-                        Circle().fill(.white).frame(width: diameter, height: diameter)
-                            .shadow(color: color.opacity(0.55), radius: 3).offset(x: x + 1)
+                        ZStack(alignment: .leading) {
+                            Color.white.opacity(0.14)
+                            Color.blue.frame(width: center)
+                            if maximum > 1 {
+                                Color.orange.opacity(0.22).frame(width: max(0, width - unity)).offset(x: unity)
+                                Color.orange.frame(width: max(0, center - unity)).offset(x: unity)
+                            }
+                        }
+                        .frame(height: 6).clipShape(Capsule())
+                        if maximum > 1 {
+                            Capsule().fill(.white.opacity(0.85)).frame(width: 2, height: 12).offset(x: unity - 1)
+                        }
+                        Circle().fill(.white).frame(width: 18, height: 18)
+                            .shadow(color: (level > 1 ? Color.orange : .blue).opacity(0.55), radius: 3)
+                            .offset(x: center - 9)
                     }
                     .frame(maxHeight: .infinity)
                     .opacity(enabled ? 1 : 0.45)
-                    .background(.white.opacity(inTrack ? 0.065 : 0))
                     .background(Color(red: 0.15, green: 0.15, blue: 0.17))
                 }
                 .allowsHitTesting(false).accessibilityHidden(true)

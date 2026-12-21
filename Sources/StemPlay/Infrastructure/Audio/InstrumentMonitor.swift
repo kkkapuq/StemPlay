@@ -46,6 +46,15 @@ final class InstrumentMonitor {
         return status == noErr && db.isFinite ? db : nil
     }
 
+    // Both sides carry the same mono signal. Read the post-fader peak hold
+    // so short transients between UI refreshes are included.
+    func isOutputClipping() -> Bool {
+        var peak: Float = 0
+        let status = AudioUnitGetParameter(unit.audioUnit, kMatrixMixerParam_PostPeakHoldLevelLinear,
+                                           kAudioUnitScope_Output, 0, &peak)
+        return status == noErr && peak.isFinite && peak >= 1
+    }
+
     func route(channel: Int, gain: Float, outputVolume: Float = 1) throws {
         guard channel > 0, channel + offset <= (bridge?.channels ?? channels) else { throw PlaybackError(message: "입력 채널을 확인하세요.") }
         bridge?.select(channel)

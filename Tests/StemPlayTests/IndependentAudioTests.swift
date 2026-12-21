@@ -148,12 +148,13 @@ extension StemMixerTests {
         let start = mach_absolute_time()
         for cycle in 0..<24 {
             if cycle == 8 { try monitor.route(channel: 3, gain: 0.5, outputVolume: 0.5) }
+            if cycle == 16 { try monitor.route(channel: 3, gain: 1, outputVolume: 2) }
             let host = start + AVAudioTime.hostTime(forSeconds: Double(cycle) * 0.01)
             bridge.receive(data, count: 441, host: host, sample: Int64(cycle * 441))
             let status = try engine.renderOffline(480, to: render)
             precondition(status == .success)
-            if cycle == 7 || cycle == 23 {
-                let expected: Float = cycle == 7 ? 0 : 0.375 * 0.25
+            if cycle == 7 || cycle == 15 || cycle == 23 {
+                let expected: Float = cycle == 7 ? 0 : (cycle == 15 ? 0.375 * 0.25 : 0.75)
                 for side in 0...1 {
                     let actual = render.floatChannelData![side][240]
                     precondition(abs(actual - expected) < 0.001, "monitor mix " + String(actual))
@@ -170,5 +171,20 @@ extension StemMixerTests {
         try file.read(into: raw)
         precondition((0..<10584).allSatisfy { raw.floatChannelData![0][$0] == 0.375 })
         print("PASS: 44.1 → 48 kHz monitor, silent and live gain, isolated raw mono take with hardware timestamps")
+        precondition(!monitor.isOutputClipping(), "200% alone must not trigger a warning")
+        // A short negative transient exceeds full scale only after monitor gain.
+        // Poll after it ends, while the average meter is still below 0 dBFS.
+        data[2].update(repeating: 0, count: 441)
+        for cycle in 0..<180 {
+            data[2].advanced(by: 100).update(repeating: cycle == 3 ? -0.75 : 0, count: 4)
+            bridge.receive(data, count: 441, host: 0, sample: 0)
+            let status = try engine.renderOffline(480, to: render)
+            precondition(status == .success)
+            if cycle == 10 {
+                precondition(monitor.isOutputClipping() && (monitor.outputLevel() ?? 0) < 0)
+            }
+        }
+        precondition(!monitor.isOutputClipping())
+        print("PASS: 200% stereo boost, post-gain transient warning and recovery after silence")
     }
 }

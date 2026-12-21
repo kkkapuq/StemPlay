@@ -45,7 +45,8 @@ extension StemMixerTests {
                 for stem in Stem.allCases { session.setVolume(Float(number) / 4, for: stem) }
                 let master: Float = number == 1 ? 0.8 : 0.5
                 session.setMasterVolume(master)
-                session.setMonitorVolume(Float(number) / 8)
+                let monitor: Float = number == 1 ? 0.125 : 2
+                session.setMonitorVolume(monitor)
                 session.setMuted(true, for: .bass)
                 if number == 2 {
                     session.deleteTake(0)
@@ -75,7 +76,7 @@ extension StemMixerTests {
                 session.flushSaves()
                 let reopened = try await store.readProject(source.folder)
                 precondition(reopened.manifest.masterVolume == master)
-                precondition(reopened.manifest.monitorVolume == Float(number) / 8)
+                precondition(reopened.manifest.monitorVolume == monitor)
                 precondition(reopened.practice.takes.last?.playbackVolume == Float(number) / 4)
                 precondition(reopened.practice.takes.count == number && reopened.practice.selection == number - 1)
                 precondition(reopened.manifest.tracks.values.allSatisfy { $0.volume == Float(number) / 4 })
@@ -118,7 +119,7 @@ extension StemMixerTests {
             while fresh.opening != nil { try await Task.sleep(for: .milliseconds(5)) }
             precondition(fresh.mix.masterVolume == 0.5 && fresh.mix.linkedVolume(for: .guitar) == 0.375)
             precondition(fresh.takes.count == 2 && fresh.selectedTake == 1)
-            precondition(!fresh.monitoring && fresh.mix.monitorVolume == 0.25 && fresh.takeVolume == 0.5)
+            precondition(!fresh.monitoring && fresh.mix.monitorVolume == 2 && fresh.takeVolume == 0.5)
             fresh.selectTake(0)
             precondition(fresh.takeVolume == 0.25)
             fresh.setMasterVolume(1)
