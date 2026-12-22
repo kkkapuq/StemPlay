@@ -56,6 +56,7 @@ flowchart TD
     INPUT --> TAP[Selected channel and input timestamp] --> WAV[Take WAV]
     MON --> LIVE[Instrument output volume] --> MIX
     TAKE[Selected take] --> PLAYBACK[Per-take playback volume] --> MIX
+    CLICK[Click player and independent volume] --> MIX
     MIX --> OUT[Selected output device]
     OUT --> HEAR[Headphones / 오디오인터페이스]
     OUT -. macOS multi-output .-> LOOP[Virtual loopback] --> OBS[OBS]
@@ -67,9 +68,17 @@ flowchart TD
 
 실시간 악기는 Matrix Mixer 교차점에 Gain(0~1), 좌우 출력에 악기 출력 볼륨(0~2)을 적용한다. 입력 경로는 무음으로 준비하고 모니터를 켤 때만 두 값을 적용한다. 선택한 테이크는 전용 플레이어의 볼륨을 사용한다. 입력 콜백은 세 음량 설정에 앞서 원본을 기록한다.
 
-v1·v2의 `project.json`에 `masterVolume`과 `monitorVolume`을 저장한다. `tracks.*.volume`은 기존 기준값이다. 각 테이크의 `playbackVolume`은 v1에서 `practice.json`, v2에서 `project.json`의 `practice`에 저장한다. `monitorVolume`만 0~2로 검증하고 나머지 음량은 0~1을 유지한다. 누락된 선택 음량은 1로 해석한다.
+v1·v2의 `project.json`에 `masterVolume`과 `monitorVolume`을 저장한다. `tracks.*.volume`은 기존 기준값이다. 각 테이크의 `playbackVolume`은 v1에서 `practice.json`, v2에서 `project.json`의 `practice`에 저장한다. `monitorVolume`만 0~2로 검증하고 나머지 음량은 0~1을 유지한다. 위 믹서와 테이크에서 누락된 선택 음량은 1로 해석한다.
 
 선택한 입력 채널 한 개만 순환 버퍼를 통해 Apple Matrix Mixer의 양쪽 출력으로 보낸다. 모니터가 켜져 있으면 반주 정지 후에도 입력 엔진을 유지한다.
+
+### 메트로놈 C안
+
+- `TempoAnalyzer`는 재생 파일과 별도 핸들로 최대 8개 구간을 읽는다. 기존 기준 BPM이 없으면 추정하고, Drums와 필요시 6스템의 어택으로 박 위치를 찾는다. Bass의 어택도 첫 박 판정에 사용한다. 분석은 첫 사용 시 비동기로 실행하고 취소하거나 곡을 바꾸면 결과를 버린다.
+- `BeatGrid`는 원곡 프레임 기준의 첫 마디 위치와 BPM으로 각 박을 계산한다. 못갖춘마디는 최대 세 박을 음수 인덱스로 표현한다. 화면 눈금과 클릭은 같은 기준을 사용한다. 사용자 보정은 자동 결과와 분리하며 기존 재생 배율과 테이크 위치는 바꾸지 않는다.
+- `ClickTrack`은 제어 경로에서 55 ms 길이의 강박과 약박을 합성하고 별도 AVAudioPlayerNode로 메인 믹서에 직접 연결한다. 반주 속도 변환기와 입력 녹음 경로를 거치지 않는다. 반주와 같은 시작 시각에 예약하고 각 박의 원곡 프레임과 구간 시작의 차이를 재생 배율로 나눈 뒤 한 번만 반올림한다. 구간 끝을 넘는 클릭은 자른다.
+- 준비된 클릭의 ON/OFF와 음량은 플레이어 게인만 변경한다. 각 박 앞에 여유가 있으면 무음 버퍼를 예약해 음량 변화가 다음 어택 전에 반영되도록 한다. 재생 중 박자 기준이나 강조가 바뀌면 공통 시계에 맞춰 클릭만 다시 예약한다. UI 타이머는 소리를 발생시키지 않는다.
+- v1의 `practice.json`과 v2의 `project.json` 안 `practice`에 선택 필드 `metronome`을 둔다. 자동·수동 기준, 보정(±2,000 ms), 강조와 음량(0~1)을 검증한다. 기본 음량은 0.65이며 켜짐 여부는 저장하지 않는다. 녹음·테이크 편집 도중 바뀐 음량은 처리가 끝난 최신 프로젝트에 병합한다.
 
 ### 동기화와 탐색
 

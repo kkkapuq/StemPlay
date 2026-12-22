@@ -13,11 +13,11 @@ struct TempoControls: View {
         HStack(spacing: 10) {
             Toggle(isOn: Binding(get: { enabled || session.analyzingTempo },
                                  set: session.setTempoFollowing)) {
-                Label("템포 따르기", systemImage: "metronome").font(.headline)
+                Label("템포 따르기", systemImage: "speedometer").font(.headline)
             }
             .toggleStyle(.switch).fixedSize()
             .help("켜면 설정한 BPM을 따르고, 끄면 원래 속도로 돌아갑니다.")
-            .disabled(!session.canEdit && !session.analyzingTempo)
+            .disabled(session.analyzingBeats || (!session.canEdit && !session.analyzingTempo))
             Divider().frame(height: 22)
             if session.analyzingTempo {
                 ProgressView().controlSize(.small)

@@ -52,6 +52,7 @@ enum StemMixerTests {
         try await checkTimeline(folder)
         try await checkTenSeconds(folder)
         try await checkTempo(folder)
+        try await checkMetronome(folder)
         let session = PlayerSession()
         precondition(!session.monitoring && !session.playing)
         session.loadFolder(folder)

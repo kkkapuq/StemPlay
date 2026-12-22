@@ -117,6 +117,10 @@ struct ProjectStore {
             try checkPath(project.stems.appendingPathComponent(stem.rawValue + ".wav"))
         }
         let files = try StemFiles.open(project.stems)
+        if let settings = project.practice.metronome, let file = files[.drums],
+           !settings.valid(length: file.length, rate: file.processingFormat.sampleRate) {
+            throw PlaybackError(message: "저장된 메트로놈 설정이 유효하지 않습니다.")
+        }
         for (stem, file) in files {
             let track = manifest.tracks[stem.rawValue]!
             guard track.path == "stems/" + stem.rawValue + ".wav",

@@ -7,6 +7,9 @@ final class StemMixer {
     private let backing = AVAudioMixerNode()
     private let stretch = AVAudioUnitTimePitch()
     private let clock = AVAudioPlayerNode()
+    private let click = ClickTrack()
+    private var clickGrid: BeatGrid?
+    private var accents = true
     private var speed = 1.0
     private var nodes: [Stem: AVAudioPlayerNode] = [:]
     private var files: [Stem: AVAudioFile] = [:]
@@ -71,6 +74,8 @@ final class StemMixer {
     init() {
         engine.attach(backing)
         engine.attach(clock)
+        engine.attach(click.node)
+        click.node.volume = 0
         clock.volume = 0
         for stem in Stem.allCases {
             let node = AVAudioPlayerNode()
@@ -90,6 +95,9 @@ final class StemMixer {
         }
         voices.removeAll()
         files = loaded
+        clickGrid = nil
+        click.node.volume = 0
+        try click.connect(to: engine, rate: sampleRate)
         if stretch.engine != nil { engine.detach(stretch) }
         engine.disconnectNodeOutput(backing)
         engine.disconnectNodeOutput(clock)
@@ -180,6 +188,7 @@ final class StemMixer {
         guard frame >= 0, frame < limit, limit <= length else { throw PlaybackError(message: "재생 위치를 확인하세요.") }
         guard (0.5...1.5).contains(speed) else { throw PlaybackError(message: "지원하지 않는 재생 속도입니다.") }
         self.speed = speed
+        click.node.stop()
         clock.stop()
         nodes.values.forEach { $0.stop() }
         configure(stretch, after: backing, speed: speed)
@@ -203,6 +212,10 @@ final class StemMixer {
             }
         }
         var scheduled: [AVAudioPlayerNode] = []
+        if let clickGrid {
+            click.schedule(clickGrid, accent: accents, from: frame, until: limit, speed: speed)
+            scheduled.append(click.node)
+        }
         for voice in voices.values where end == nil && !voice.removed {
             let file = voice.file
             let rate = file.processingFormat.sampleRate
@@ -240,7 +253,34 @@ final class StemMixer {
         for node in scheduled { launch(node) }
     }
 
+    // Turning a ready click on or off and moving the fader only change gain.
+    // Replacing the grid while playing re-anchors just the click to the clock.
+    func setClick(grid: BeatGrid?, accent: Bool, volume: Float) {
+        click.node.volume = volume
+        guard grid != clickGrid || accent != accents else { return }
+        click.node.stop()
+        clickGrid = grid
+        accents = accent
+        guard let grid, clock.isPlaying else { return }
+        let elapsed: Int64
+        let start: AVAudioTime
+        if engine.isInManualRenderingMode {
+            let factor = sampleRate / engine.manualRenderingFormat.sampleRate
+            let now = engine.manualRenderingSampleTime
+            elapsed = Int64((Double(now - manualStart) * factor).rounded())
+            start = AVAudioTime(sampleTime: Int64((Double(now) * factor).rounded()), atRate: sampleRate)
+        } else {
+            let earliest = mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.04)
+            let host = max(scheduledHost, earliest)
+            elapsed = Int64((AVAudioTime.seconds(forHostTime: host - scheduledHost) * sampleRate).rounded())
+            start = AVAudioTime(hostTime: host)
+        }
+        click.schedule(grid, accent: accent, from: segmentStart, until: segmentEnd, speed: speed, elapsed: elapsed)
+        click.node.play(at: start)
+    }
+
     func stop() {
+        click.node.stop()
         clock.stop()
         for voice in voices.values { voice.node.stop() }
         nodes.values.forEach { $0.stop() }

@@ -35,17 +35,26 @@ struct PlaybackControls: View {
             .accessibilityValue(time(Int64(frame)))
             .disabled(session.takeBusy)
             ZStack {
-                HStack {
-                    Text(time(Int64(frame)) + " / " + time(session.length))
-                    Spacer()
-                    if let range = session.recordingRange {
-                        Image(systemName: "arrow.left.and.right").foregroundStyle(.yellow)
-                        Text(songTime(range.lowerBound, rate: session.sampleRate, precise: true) + " – " +
-                             songTime(range.upperBound, rate: session.sampleRate, precise: true))
-                            .accessibilityLabel("녹음 구간 " + time(range.lowerBound) + "부터 " + time(range.upperBound) + "까지")
+                GeometryReader { geo in
+                    HStack(spacing: 6) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 9) {
+                                BeatReadout(session: session, frame: Int64(frame))
+                                Text(time(Int64(frame)) + " / " + time(session.length))
+                                    .font(.callout).foregroundStyle(.secondary)
+                            }
+                            if let range = session.recordingRange {
+                                Text("녹음 구간 " + songTime(range.lowerBound, rate: session.sampleRate, precise: true) +
+                                     " – " + songTime(range.upperBound, rate: session.sampleRate, precise: true))
+                                    .font(.caption).foregroundStyle(.yellow)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        ClickControls(session: session, compact: geo.size.width < 935)
+                            .frame(width: max(290, geo.size.width / 2 - 78), alignment: .trailing)
                     }
+                    .monospacedDigit().frame(height: 38)
                 }
-                .monospacedDigit()
                 HStack(spacing: 12) {
                     Button {
                         if session.recording { session.stopRecording() } else { session.startRecording() }
@@ -55,7 +64,7 @@ struct PlaybackControls: View {
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel(recordAction).help(recordAction)
-                    .disabled(!session.recording && (session.project == nil || session.takeBusy || session.analyzingTempo ||
+                    .disabled(!session.recording && (session.project == nil || session.takeBusy || session.analyzingTempo || session.analyzingBeats ||
                               session.monitorPending || session.preparingOutput))
                     Button {
                         if session.playing { session.pause() } else { session.play() }
@@ -70,7 +79,9 @@ struct PlaybackControls: View {
                     .accessibilityLabel("정지").help("정지하고 처음으로").disabled(session.takeBusy)
                 }
             }
+            .frame(height: 38)
             .buttonStyle(.plain)
+            if session.showClickSettings { BeatSettings(session: session) }
         }
         .disabled(!available)
         .onChange(of: session.directory) { preview = nil }

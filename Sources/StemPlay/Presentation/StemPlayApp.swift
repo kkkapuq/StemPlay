@@ -247,6 +247,7 @@ struct VolumeSlider: View {
     let level: Float
     let set: (Float) -> Void
     var maximum: Float = 1
+    var color: Color = .blue
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
@@ -261,7 +262,7 @@ struct VolumeSlider: View {
                     ZStack(alignment: .leading) {
                         ZStack(alignment: .leading) {
                             Color.white.opacity(0.14)
-                            Color.blue.frame(width: center)
+                            color.frame(width: center)
                             if maximum > 1 {
                                 Color.orange.opacity(0.22).frame(width: max(0, width - unity)).offset(x: unity)
                                 Color.orange.frame(width: max(0, center - unity)).offset(x: unity)
@@ -272,7 +273,7 @@ struct VolumeSlider: View {
                             Capsule().fill(.white.opacity(0.85)).frame(width: 2, height: 12).offset(x: unity - 1)
                         }
                         Circle().fill(.white).frame(width: 18, height: 18)
-                            .shadow(color: (level > 1 ? Color.orange : .blue).opacity(0.55), radius: 3)
+                            .shadow(color: (level > 1 ? Color.orange : color).opacity(0.55), radius: 3)
                             .offset(x: center - 9)
                     }
                     .frame(maxHeight: .infinity)

@@ -14,11 +14,37 @@ struct TrackTimeline: View {
     @State private var titleHover: Int?
     @FocusState private var focus: Int?
     private let ruler: CGFloat = 38
+    @State private var page: Int64 = 0
+
+    private var visibleFrames: Range<Int64> {
+        guard session.zoomToBars, session.clickEnabled, let grid = session.grid else { return 0..<session.length }
+        let span = min(session.length, max(1, Int64((grid.period(session.sampleRate) * 32).rounded())))
+        let start = max(0, min(page, session.length - span))
+        return start..<(start + span)
+    }
+
+    private func followPosition() {
+        guard session.zoomToBars, let grid = session.grid else { page = 0; return }
+        let beat = grid.beat(at: session.position, rate: session.sampleRate)
+        let anchor = grid.frame(max(0, beat / 32 * 32), rate: session.sampleRate)
+        page = max(0, Int64(anchor.rounded()))
+        if !visibleFrames.contains(session.position) {
+            page = max(0, session.position - Int64(visibleFrames.count / 2))
+        }
+    }
+
+    private func visiblePart(start: Int64, length: Int64) -> Range<Double> {
+        guard length > 0 else { return 0..<0 }
+        let left = min(1, max(0, Double(visibleFrames.lowerBound - start) / Double(length)))
+        let right = min(1, max(0, Double(visibleFrames.upperBound - start) / Double(length)))
+        return left..<right
+    }
 
     var body: some View {
         GeometryReader { geometry in
             let left = min(350, max(282, geometry.size.width * 0.31))
             let width = max(1, geometry.size.width - left)
+            let portion = visiblePart(start: 0, length: session.length)
             let indices = session.activeTakes
             let count = showTakes ? max(1, indices.count) : 1
             let height = geometry.size.height - ruler
@@ -27,7 +53,7 @@ struct TrackTimeline: View {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
                     toolbar.frame(width: left)
-                    TimeRuler(session: session, preview: $preview)
+                    TimeRuler(session: session, frames: visibleFrames, preview: $preview)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(height: ruler)
@@ -59,7 +85,7 @@ struct TrackTimeline: View {
                             .buttonStyle(.plain).frame(width: left)
                             .accessibilityLabel(expanded ? "반주 접기" : "반주 펼치기")
                             .help(expanded ? "반주 접기" : "반주 펼치기")
-                            PeakLane(peaks: waveforms?.backing ?? [], color: .blue, primary: true)
+                            PeakLane(peaks: waveforms?.backing ?? [], color: .blue, primary: true, portion: portion)
                                 .contentShape(Rectangle()).gesture(seek(width))
                         }
                         .frame(height: lane).background(.white.opacity(0.055))
@@ -68,7 +94,7 @@ struct TrackTimeline: View {
                                 HStack(spacing: 0) {
                                     StemControls(session: session, stem: stem)
                                         .frame(width: left).disabled(session.opening != nil)
-                                    PeakLane(peaks: waveforms?.tracks[stem] ?? [], color: stem.trackColor)
+                                    PeakLane(peaks: waveforms?.tracks[stem] ?? [], color: stem.trackColor, portion: portion)
                                         .contentShape(Rectangle()).gesture(seek(width))
                                 }
                                 .frame(height: row).overlay(alignment: .top) { Divider() }
@@ -81,12 +107,12 @@ struct TrackTimeline: View {
             }
             .background(alignment: .trailing) { Color.black.opacity(0.24).frame(width: width) }
             .overlay(alignment: .trailing) {
-                TimelineCursor(session: session, ruler: ruler, drag: preview)
+                TimelineCursor(session: session, ruler: ruler, drag: preview, frames: visibleFrames)
                     .frame(width: width).allowsHitTesting(false)
             }
         }
         .coordinateSpace(name: "timeline")
-        .frame(minHeight: 355)
+        .frame(minHeight: session.showClickSettings ? 302 : 355)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay { RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.13)).allowsHitTesting(false) }
         .task(id: session.directory, priority: .utility) {
@@ -99,6 +125,11 @@ struct TrackTimeline: View {
                 waveforms = result
             } catch { if !Task.isCancelled { songError = true } }
         }
+        .onChange(of: session.position) {
+            if session.zoomToBars && !visibleFrames.contains(session.position) { followPosition() }
+        }
+        .onChange(of: session.zoomToBars) { followPosition() }
+        .onChange(of: session.clickEnabled) { followPosition() }
         .onChange(of: session.directory) {
             focus = nil
             hover = nil
@@ -153,10 +184,12 @@ struct TrackTimeline: View {
                 Color.clear
                 if !session.simultaneous, let index = session.selectedTake {
                     let take = session.takes[index]
-                    let scale = width / CGFloat(max(1, session.length))
-                    TakeWaveform(url: session.project?.folder.appendingPathComponent(take.path))
-                        .frame(width: CGFloat(take.duration(at: session.sampleRate)) * scale)
-                        .offset(x: CGFloat(take.position) * scale)
+                    let scale = width / CGFloat(max(1, visibleFrames.count))
+                    let duration = take.duration(at: session.sampleRate)
+                    let part = visiblePart(start: take.position, length: duration)
+                    TakeWaveform(url: session.project?.folder.appendingPathComponent(take.path), portion: part)
+                        .frame(width: CGFloat(duration) * scale * (part.upperBound - part.lowerBound))
+                        .offset(x: CGFloat(max(0, take.position - visibleFrames.lowerBound)) * scale)
                 } else if !session.activeTakes.isEmpty {
                     Text("내 연주를 펼쳐 테이크 편집").font(.caption).foregroundStyle(.secondary).padding()
                 }
@@ -209,10 +242,12 @@ struct TrackTimeline: View {
     }
 
     private func takeRow(_ index: Int, take: RecordedTake, left: CGFloat, width: CGFloat) -> some View {
-        let scale = width / CGFloat(max(1, session.length))
+        let scale = width / CGFloat(max(1, visibleFrames.count))
         let start = moving.flatMap { $0.index == index ? $0.start : nil } ?? take.position
-        let clipWidth = min(width, max(5, CGFloat(take.duration(at: session.sampleRate)) * scale))
-        let x = min(width - clipWidth, CGFloat(start) * scale)
+        let duration = take.duration(at: session.sampleRate)
+        let part = visiblePart(start: start, length: duration)
+        let clipWidth = min(width, max(5, CGFloat(duration) * scale * (part.upperBound - part.lowerBound)))
+        let x = min(width - clipWidth, CGFloat(max(0, start - visibleFrames.lowerBound)) * scale)
         let selected = session.editingTake == index
         return HStack(spacing: 0) {
             TakeControls(session: session, index: index, take: take, hovering: hover == index || selected) {
@@ -223,7 +258,7 @@ struct TrackTimeline: View {
                 Color.clear.contentShape(Rectangle()).gesture(seek(width))
                 VStack(spacing: 0) {
                     clipTitle(index, take: take, clipWidth: clipWidth, scale: scale)
-                    TakeWaveform(url: session.project?.folder.appendingPathComponent(take.path))
+                    TakeWaveform(url: session.project?.folder.appendingPathComponent(take.path), portion: part)
                         .contentShape(Rectangle()).gesture(seek(width, clip: index, offset: x))
                 }
                 .frame(width: clipWidth)
@@ -242,6 +277,9 @@ struct TrackTimeline: View {
                 .accessibilityLabel("테이크 " + String(index + 1))
                 .accessibilityValue(selected ? "편집 선택" : "선택 안 됨")
                 .accessibilityAction(named: "테이크 삭제") { session.deleteTake(index) }
+                .opacity(part.isEmpty ? 0 : 1)
+                .allowsHitTesting(!part.isEmpty)
+                .accessibilityHidden(part.isEmpty)
                 .offset(x: x)
                 if moving?.index == index {
                     let delta = Double(start - take.position) / session.sampleRate
@@ -260,7 +298,7 @@ struct TrackTimeline: View {
 
     private func seek(_ width: CGFloat, clip: Int? = nil, offset: CGFloat = 0) -> some Gesture {
         func frame(_ x: CGFloat) -> Int64 {
-            Int64((min(1, max(0, (x + offset) / width)) * CGFloat(session.length)).rounded())
+            visibleFrames.lowerBound + Int64((min(1, max(0, (x + offset) / width)) * CGFloat(visibleFrames.count)).rounded())
         }
         return DragGesture(minimumDistance: 0)
             .onChanged { value in
@@ -307,11 +345,12 @@ struct TrackTimeline: View {
 
 private struct TakeWaveform: View {
     let url: URL?
+    let portion: Range<Double>
     @State private var peaks: [Float] = []
     @State private var failed = false
 
     var body: some View {
-        PeakLane(peaks: peaks, color: takeColor, primary: true)
+        PeakLane(peaks: peaks, color: takeColor, primary: true, portion: portion)
             .overlay { if failed { Image(systemName: "exclamationmark.triangle").help("연주 파형 읽기 실패") } }
             .task(id: url, priority: .utility) {
                 peaks = []
@@ -366,18 +405,22 @@ private struct PeakLane: View {
     let peaks: [Float]
     let color: Color
     var primary = false
+    var portion: Range<Double>
 
     var body: some View {
         Canvas { context, size in
             guard !peaks.isEmpty, size.width > 0 else { return }
+            guard !portion.isEmpty else { return }
+            let first = Int(portion.lowerBound * Double(peaks.count))
+            let count = max(1, Int(ceil(portion.upperBound * Double(peaks.count))) - first)
             let columns = max(1, Int(size.width * 1.5))
             let step = size.width / CGFloat(columns)
             let maximum = max(peaks.max() ?? 0, 0.001)
             let center = size.height / 2
             var path = Path()
             for column in 0..<columns {
-                let lower = column * peaks.count / columns
-                let upper = max(lower + 1, (column + 1) * peaks.count / columns)
+                let lower = first + column * count / columns
+                let upper = max(lower + 1, first + (column + 1) * count / columns)
                 let peak = peaks[lower..<upper].max() ?? 0
                 let amplitude = center * 0.92 * CGFloat(peak / maximum)
                 let x = (CGFloat(column) + 0.5) * step
@@ -396,6 +439,7 @@ private struct PeakLane: View {
 // state when the drag finishes. Only the ruler can create a recording range.
 private struct TimeRuler: NSViewRepresentable {
     let session: PlayerSession
+    let frames: Range<Int64>
     @Binding var preview: Range<Int64>?
 
     func makeNSView(context: Context) -> RulerView {
@@ -408,7 +452,7 @@ private struct TimeRuler: NSViewRepresentable {
     }
 
     func updateNSView(_ view: RulerView, context: Context) {
-        view.length = session.length
+        view.frames = frames
         view.update = { range, finished in
             guard !session.takeBusy, session.opening == nil else { preview = nil; return }
             preview = finished ? nil : range
@@ -420,13 +464,13 @@ private struct TimeRuler: NSViewRepresentable {
     }
 
     final class RulerView: NSView {
-        var length: Int64 = 0
+        var frames: Range<Int64> = 0..<0
         var update: ((Range<Int64>, Bool) -> Void)?
         private var anchor: Int64?
 
         private func frameAt(_ event: NSEvent) -> Int64 {
             let x = convert(event.locationInWindow, from: nil).x
-            return Int64((min(1, max(0, x / max(1, bounds.width))) * CGFloat(length)).rounded())
+            return frames.lowerBound + Int64((min(1, max(0, x / max(1, bounds.width))) * CGFloat(frames.count)).rounded())
         }
 
         override func mouseDown(with event: NSEvent) {
@@ -451,39 +495,74 @@ private struct TimelineCursor: View {
     let session: PlayerSession
     let ruler: CGFloat
     let drag: Range<Int64>?
+    let frames: Range<Int64>
+
+    private func drawGrid(_ grid: BeatGrid, rate: Double, scale: CGFloat, size: CGSize, context: inout GraphicsContext) {
+        let spacing = grid.period(rate) * scale
+        var stride = 1
+        while spacing * Double(stride) < 5 { stride *= 2 }
+        var labelEvery = 4
+        while spacing * Double(labelEvery) < 42 { labelEvery *= 2 }
+        let first = max(grid.firstBeat, grid.beat(at: frames.lowerBound, rate: rate))
+        let last = grid.beat(at: frames.upperBound, rate: rate)
+        guard first <= last else { return }
+        for beat in Swift.stride(from: first - first % stride, through: last, by: stride) {
+            let x = (grid.frame(beat, rate: rate) - Double(frames.lowerBound)) * scale
+            guard x >= 0, x < size.width else { continue }
+            guard beat >= grid.firstBeat else { continue }
+            let down = BeatGrid.pulse(beat) == 0
+            let color: Color = down ? .mint : .white
+            let top = ruler - (down ? 14 : 7)
+            context.fill(Path(CGRect(x: x, y: top, width: 1, height: ruler - top)), with: .color(color.opacity(0.65)))
+            context.fill(Path(CGRect(x: x, y: ruler, width: 1, height: size.height - ruler)),
+                         with: .color(color.opacity(down ? 0.26 : 0.08)))
+            if beat % labelEvery == 0 && x + 21 < size.width {
+                context.draw(Text(String(beat / 4 + 1)).font(.caption.bold()).foregroundStyle(.mint),
+                             at: CGPoint(x: x + 4, y: 10), anchor: .leading)
+            } else if !down && spacing >= 14 {
+                context.draw(Text(String(BeatGrid.pulse(beat) + 1)).font(.caption2).foregroundStyle(.secondary),
+                             at: CGPoint(x: x + 4, y: 20), anchor: .leading)
+            }
+        }
+    }
 
     var body: some View {
         GeometryReader { geometry in
             let range = drag ?? session.recordingRange
             let position = drag?.lowerBound ?? session.position
-            let length = session.length
+            let length = Int64(frames.count)
+            let grid = session.clickEnabled ? session.grid : nil
             let rate = session.sampleRate
             Canvas { context, size in
-                guard rate > 0, length > 0 else { return }
+                guard rate > 0, length > 0, size.width > 0 else { return }
                 let scale = size.width / CGFloat(length)
-                let seconds = Double(length) / rate
-                let target = seconds * 76 / size.width
-                let major = [1.0, 2, 5, 10, 15, 30, 60, 120, 300, 600].first { $0 >= target } ?? ceil(target / 60) * 60
-                let step = major / 5
-                for i in 0...Int(seconds / step) {
-                    let time = Double(i) * step
-                    let x = size.width * time / seconds
-                    let top = ruler - (i % 5 == 0 ? 12 : 6)
-                    context.fill(Path(CGRect(x: x, y: top, width: 1, height: ruler - top)), with: .color(.secondary))
-                    if i % 5 == 0 {
-                        context.fill(Path(CGRect(x: x, y: ruler, width: 1, height: size.height - ruler)),
-                                     with: .color(.white.opacity(0.08)))
-                        let text = Text(songTime(Int64((time * rate).rounded()), rate: rate)).font(.caption.monospacedDigit())
-                        context.draw(text, at: CGPoint(x: min(size.width - 19, max(19, x)), y: 10))
+                if let grid {
+                    drawGrid(grid, rate: rate, scale: scale, size: size, context: &context)
+                } else {
+                    let seconds = Double(length) / rate
+                    let target = seconds * 76 / size.width
+                    let major = [1.0, 2, 5, 10, 15, 30, 60, 120, 300, 600].first { $0 >= target } ?? ceil(target / 60) * 60
+                    let step = major / 5
+                    for i in 0...Int(seconds / step) {
+                        let time = Double(i) * step
+                        let x = size.width * time / seconds
+                        let top = ruler - (i % 5 == 0 ? 12 : 6)
+                        context.fill(Path(CGRect(x: x, y: top, width: 1, height: ruler - top)), with: .color(.secondary))
+                        if i % 5 == 0 {
+                            context.fill(Path(CGRect(x: x, y: ruler, width: 1, height: size.height - ruler)),
+                                         with: .color(.white.opacity(0.08)))
+                            let text = Text(songTime(Int64((time * rate).rounded()), rate: rate)).font(.caption.monospacedDigit())
+                            context.draw(text, at: CGPoint(x: min(size.width - 19, max(19, x)), y: 10))
+                        }
                     }
                 }
                 if let range, !range.isEmpty {
-                    let rect = CGRect(x: CGFloat(range.lowerBound) * scale, y: ruler - 12,
+                    let rect = CGRect(x: CGFloat(range.lowerBound - frames.lowerBound) * scale, y: ruler - 12,
                                       width: CGFloat(range.count) * scale, height: size.height - ruler + 12)
                     context.fill(Path(rect), with: .color(.orange.opacity(0.16)))
                     context.stroke(Path(rect), with: .color(.yellow.opacity(0.85)), lineWidth: 1)
                 }
-                let x = CGFloat(position) * scale
+                let x = CGFloat(position - frames.lowerBound) * scale
                 context.fill(Path(CGRect(x: x - 0.8, y: ruler - 10, width: 1.6, height: size.height)), with: .color(.white))
                 var arrow = Path()
                 arrow.move(to: CGPoint(x: x - 6, y: ruler - 12))

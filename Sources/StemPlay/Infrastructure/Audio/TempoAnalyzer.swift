@@ -130,3 +130,113 @@ enum TempoAnalyzer {
         return candidate
     }
 }
+
+extension TempoAnalyzer {
+    private typealias Attack = (time: Double, weight: Double)
+
+    /// Keep absolute onset times (the tempo autocorrelation alone has no phase).
+    /// Sample multiple passages without decoding a whole long song into memory.
+    static func beatGrid(in directory: URL, reference: Double?) async throws -> BeatGrid {
+        let tempo: Double
+        if let reference { tempo = reference }
+        else { tempo = try await estimate(in: directory) }
+        let files = try StemFiles.open(directory)
+        let drums = files[.drums]!
+        let rate = drums.processingFormat.sampleRate
+        let hop = max(1, Int((rate / 200).rounded()))
+        let window = min(drums.length, Int64(rate * 30))
+        let count = min(8, Int(drums.length / window))
+        let starts = (0..<count).map { Int64($0) * (drums.length - window) / Int64(max(1, count - 1)) }
+        func attacks(_ tracks: [AVAudioFile]) throws -> [Attack] {
+            var result: [Attack] = []
+            for start in starts {
+                try Task.checkCancellation()
+                let signal = try envelope(tracks, start: start, frames: window, hop: hop)
+                guard signal.count > 4, let peak = signal.max(), peak > 0 else { continue }
+                for i in signal.indices {
+                    let value = signal[i]
+                    guard value >= peak * 0.13, i == 0 || value > signal[i-1],
+                          i+1 == signal.count || value >= signal[i+1] else { continue }
+                    let level = Double(value / peak)
+                    result.append((Double(start) + Double(i * hop), level * level))
+                }
+            }
+            return result
+        }
+        // A nearly silent separated drum stem can contain a few loud leaks.
+        // Require repeated *aligned* attacks before trusting its phase.
+        let bass = try attacks([files[.bass]!])
+        for tracks in [[drums], Stem.allCases.compactMap({ files[$0] })] {
+            let hits = try attacks(tracks)
+            guard hits.count >= 4 else { continue }
+            if let grid = try resolve(hits, bass: bass, tempo: tempo, rate: rate, hop: hop,
+                                      refine: reference == nil && drums.length > Int64(20 * rate)) {
+                return grid
+            }
+        }
+        throw PlaybackError(message: "일정한 박자 위치를 찾지 못했습니다.")
+    }
+
+    private static func resolve(_ hits: [Attack], bass: [Attack], tempo: Double, rate: Double,
+                                hop: Int, refine: Bool) throws -> BeatGrid? {
+        // Fold the attacks into one period, smoothing across the circular boundary.
+        func align(_ bpm: Double) -> (strength: Double, phase: Double) {
+            let period = 60 * rate / bpm
+            let bins = Int((period / Double(hop)).rounded())
+            let radius = max(2, Int(rate * 0.028 / Double(hop)))
+            var energy = [Double](repeating: 0, count: bins)
+            for hit in hits {
+                let center = Int((hit.time / period * Double(bins)).rounded())
+                for d in -radius...radius {
+                    energy[(center + d + bins) % bins] += hit.weight * Double(radius + 1 - abs(d))
+                }
+            }
+            let i = energy.indices.max { energy[$0] < energy[$1] }!
+            return (energy[i] / Double(radius + 1), period * Double(i) / Double(bins))
+        }
+        var bpm = tempo
+        var fit = align(bpm)
+        // A small rounding error in BPM can become a whole beat late in a song.
+        if refine {
+            for step in -20...20 {
+                try Task.checkCancellation()
+                let value = tempo + Double(step) / 100
+                guard Tempo.detectionRange.contains(value) else { continue }
+                let candidate = align(value)
+                if candidate.strength > fit.strength * 1.005 { bpm = value; fit = candidate }
+            }
+        }
+        let period = rate * 60 / bpm
+        let tolerance = rate * 0.045
+        var weights = [Double](repeating: 0, count: 4)
+        var matched = Set<Int>()
+        var first = Int.max
+        var correction = 0.0, total = 0.0
+        for hit in hits {
+            let n = Int(((hit.time - fit.phase) / period).rounded())
+            let residual = hit.time - (fit.phase + Double(n) * period)
+            guard abs(residual) < tolerance else { continue }
+            let weight = hit.weight * (1 - abs(residual) / tolerance)
+            weights[BeatGrid.pulse(n)] += weight
+            matched.insert(n)
+            first = min(first, n)
+            correction += residual * weight
+            total += weight
+        }
+        guard matched.count >= 4, total > 0, fit.strength > hits.reduce(0, { $0 + $1.weight }) * 0.08 else {
+            return nil
+        }
+        // Bass attacks help distinguish a downbeat from a loud snare on 2/4.
+        for hit in bass {
+            let n = Int(((hit.time - fit.phase) / period).rounded())
+            if abs(hit.time - (fit.phase + Double(n) * period)) < tolerance {
+                weights[BeatGrid.pulse(n)] += 0.55 * hit.weight
+            }
+        }
+        let ranked = weights.indices.sorted { weights[$0] > weights[$1] }
+        let uncertain = weights[ranked[0]] < weights[ranked[1]] * 1.12
+        let downbeat = uncertain ? first : first + BeatGrid.pulse(ranked[0] - first)
+        let origin = fit.phase + Double(downbeat) * period + correction / total
+        return BeatGrid(bpm: bpm, origin: max(0, origin.rounded()), firstBeat: first - downbeat, uncertain: uncertain)
+    }
+}

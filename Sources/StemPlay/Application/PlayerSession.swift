@@ -40,7 +40,7 @@ final class PlayerSession {
             }
             catch {
                 Task { @MainActor in
-                    let prefix = practice ? "테이크 설정 저장 실패 · " : "믹서 저장 실패 · "
+                    let prefix = practice ? "연습 설정 저장 실패 · " : "믹서 저장 실패 · "
                     self?.report("변경 내용을 저장하지 못했습니다", prefix + error.localizedDescription)
                 }
             }
@@ -217,6 +217,15 @@ final class PlayerSession {
         report("오디오 구성이 변경되었습니다", "입출력 장치와 채널을 확인하고 다시 시작하세요.")
     }
 
+    private(set) var metronome = MetronomeSettings()
+    private(set) var clickEnabled = false
+    private var beatTask: Task<Void, Never>?
+    private var clickNeedsSave = false
+    var showClickSettings = false
+    var zoomToBars = false
+    var analyzingBeats: Bool { beatTask != nil }
+    var grid: BeatGrid? { metronome.grid(rate: sampleRate) }
+
     private var tempoTask: Task<Void, Never>?
     var analyzingTempo: Bool { tempoTask != nil }
     var tempo: Tempo? { project?.practice.tempo }
@@ -230,13 +239,17 @@ final class PlayerSession {
 
     func setTempoFollowing(_ enabled: Bool) {
         if !enabled { cancelTempoAnalysis() }
-        guard canEdit, enabled != followsTempo, !analyzingTempo, let directory else { return }
+        guard canEdit, enabled != followsTempo, !analyzingTempo, !analyzingBeats, let directory else { return }
         if var saved = tempo {
             saved.enabled = enabled
             applyTempo(saved)
             return
         }
         guard enabled else { return }
+        if let grid {
+            applyTempo(Tempo(reference: grid.bpm))
+            return
+        }
         tempoTask = Task(priority: .utility) { [weak self] in
             do {
                 let reference = try await TempoAnalyzer.estimate(in: directory)
@@ -409,6 +422,7 @@ final class PlayerSession {
                 case .failure(let error):
                     self.report("테이크 편집을 적용하지 못했습니다", "테이크 편집 저장 실패 · " + error.localizedDescription)
                 }
+                if self.clickNeedsSave { self.saveClick() }
                 if self.mixNeedsSave { self.saveMix() }
             }
         }
@@ -452,7 +466,7 @@ final class PlayerSession {
     }
 
     func startRecording(using prepare: @escaping @MainActor () async throws -> TakeCapture) {
-        guard !takeBusy, !analyzingTempo, !monitorPending, !preparingOutput, opening == nil,
+        guard !takeBusy, !analyzingTempo, !analyzingBeats, !monitorPending, !preparingOutput, opening == nil,
               let source = project else { return }
         let resume = playing
         if playing { pause() }
@@ -471,6 +485,7 @@ final class PlayerSession {
                 recording = false
                 if silent { endMonitor() }
                 recordTask = nil
+                if clickNeedsSave { saveClick() }
                 if mixNeedsSave { saveMix() }
                 if failedToStart && resume && !Task.isCancelled {
                     let reason = message
@@ -551,6 +566,7 @@ final class PlayerSession {
     }
 
     func shutdown() {
+        cancelBeatAnalysis()
         cancelTempoAnalysis()
         recordTask?.cancel()
         mixer.removeCapture()
@@ -589,6 +605,7 @@ final class PlayerSession {
 
     func savePackage(to destination: URL) {
         guard !takeBusy, opening == nil, let source = project else { return }
+        cancelBeatAnalysis()
         cancelTempoAnalysis()
         stop()
         opening = destination
@@ -612,6 +629,7 @@ final class PlayerSession {
 
     private func beginOpen(_ url: URL, manifest: Bool) {
         guard !takeBusy, opening == nil else { return }
+        cancelBeatAnalysis()
         cancelTempoAnalysis()
         stop()
         flushSaves()
@@ -660,6 +678,7 @@ final class PlayerSession {
         title = saved.manifest.schemaVersion == 2 ? saved.folder.lastPathComponent : saved.manifest.name
         length = mixer.length
         sampleRate = mixer.sampleRate
+        resetMetronome(saved.practice.metronome)
         mix = MixerState()
         mix.setMasterVolume(saved.manifest.masterVolume ?? 1)
         mix.setMonitorVolume(saved.manifest.monitorVolume ?? 1)
@@ -701,10 +720,12 @@ final class PlayerSession {
     }
 
     func loadFolder(_ url: URL, name: String? = nil) {
+        cancelBeatAnalysis()
         cancelTempoAnalysis()
         stop()
         do {
             try mixer.load(url)
+            resetMetronome(nil)
             length = mixer.length
             sampleRate = mixer.sampleRate
             project = nil
@@ -806,5 +827,130 @@ final class PlayerSession {
         }
         playing = true
         message = ""
+    }
+}
+
+extension PlayerSession {
+    private func cancelBeatAnalysis() {
+        beatTask?.cancel()
+        beatTask = nil
+    }
+
+    private func resetMetronome(_ saved: MetronomeSettings?) {
+        metronome = saved ?? MetronomeSettings()
+        clickNeedsSave = false
+        clickEnabled = false
+        showClickSettings = false
+        zoomToBars = false
+        applyClick()
+    }
+
+    private func applyClick() {
+        mixer.setClick(grid: grid, accent: metronome.accent, volume: clickEnabled ? metronome.volume : 0)
+    }
+
+    // A pending take/edit owns its snapshot. Merge fader changes after its
+    // commit so that a v2 autosave cannot overwrite a newly recorded take.
+    private func saveClick() {
+        applyClick()
+        if takeBusy { clickNeedsSave = true; return }
+        clickNeedsSave = false
+        guard var current = project else { return }
+        current.practice.metronome = metronome
+        project = current
+        enqueueSave(current, practice: true)
+    }
+
+    func setClickVolume(_ value: Float) {
+        guard opening == nil, project != nil, value.isFinite else { return }
+        let volume = min(1, max(0, value))
+        guard volume != metronome.volume else { return }
+        metronome.volume = volume
+        saveClick()
+    }
+
+    func setAccent(_ value: Bool) {
+        guard opening == nil, project != nil else { return }
+        metronome.accent = value
+        saveClick()
+    }
+
+    func toggleClick() {
+        guard opening == nil, project != nil else { return }
+        if analyzingBeats { cancelBeatAnalysis(); return }
+        if grid != nil {
+            clickEnabled.toggle()
+            applyClick()
+            return
+        }
+        guard canEdit, !analyzingTempo, let directory else { return }
+        let reference = tempo?.reference
+        beatTask = Task(priority: .utility) { [weak self] in
+            do {
+                let result = try await TempoAnalyzer.beatGrid(in: directory, reference: reference)
+                guard let self, !Task.isCancelled, self.directory == directory else { return }
+                self.beatTask = nil
+                self.metronome.automatic = result
+                self.clickEnabled = true
+                if result.uncertain { self.showClickSettings = true }
+                self.saveClick()
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.beatTask = nil
+                self.showClickSettings = true
+                self.report("메트로놈 자동 정렬 실패", error.localizedDescription +
+                    " 설정에서 두 지점의 첫 박과 마디 수를 지정할 수 있습니다.")
+            }
+        }
+    }
+
+    var canAlign: Bool { canEdit && !analyzingTempo && !analyzingBeats }
+
+    func markDownbeat() {
+        guard canAlign, position < length else { return }
+        if playing { pause() }
+        guard let current = grid ?? tempo.map({ BeatGrid(bpm: $0.reference, origin: Double(position)) }) else { return }
+        metronome.manual = current.aligning(position, rate: sampleRate)
+        metronome.milliseconds = 0
+        clickEnabled = true
+        saveClick()
+    }
+
+    @discardableResult
+    func markBars(start: Int64, end: Int64, bars: Int) -> Bool {
+        guard canAlign, start >= 0, end <= length, end > start, (1...64).contains(bars) else { return false }
+        let bpm = Double(bars * 4) * 60 * sampleRate / Double(end - start)
+        guard Tempo.detectionRange.contains(bpm) else {
+            report("마디 간격을 확인하세요", "두 지점의 첫 박과 그 사이의 마디 수를 다시 확인하세요.")
+            return false
+        }
+        if playing { pause() }
+        // Extend the new interval back across preceding bars, preserving any
+        // known unmetered introduction without using the old, drifting BPM.
+        let interval = Double(end - start) / Double(bars)
+        let intro = max(0, grid?.origin ?? 0)
+        let preceding = max(0, ((Double(start) - intro) / interval).rounded())
+        metronome.manual = BeatGrid(bpm: bpm, origin: Double(start) - preceding * interval)
+        metronome.milliseconds = 0
+        clickEnabled = true
+        saveClick()
+        return true
+    }
+
+    func nudgeClick(_ delta: Int) {
+        guard canAlign, grid != nil, delta == 10 || delta == -10 else { return }
+        metronome.milliseconds = min(2000, max(-2000, metronome.milliseconds + delta))
+        saveClick()
+    }
+
+    func restoreBeatGrid() {
+        guard canAlign else { return }
+        metronome.manual = nil
+        metronome.milliseconds = 0
+        if grid == nil {
+            clickEnabled = false
+            zoomToBars = false
+        }
+        saveClick()
     }
 }

@@ -41,6 +41,14 @@ extension StemMixerTests {
         }
         let silent = try await store.commit(stage: quiet, source: URL(fileURLWithPath: "quiet.wav"), key: "quiet")
         try await open(silent.folder)
+        session.toggleClick()
+        while session.analyzingBeats { try await Task.sleep(for: .milliseconds(5)) }
+        precondition(session.problem != nil && !session.clickEnabled && session.grid == nil)
+        session.acknowledgeProblem()
+        precondition(session.markBars(start: 0, end: 384000, bars: 4))
+        precondition(session.grid?.bpm == 120 && session.clickEnabled)
+        session.restoreBeatGrid()
+        precondition(!session.clickEnabled && session.grid == nil)
         session.setTempoFollowing(true)
         while session.analyzingTempo { try await Task.sleep(for: .milliseconds(5)) }
         precondition(session.tempo == nil && session.playbackSpeed == 1 && session.message.contains("일정한 박자"))
