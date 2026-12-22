@@ -1,7 +1,9 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+#if !STEMPLAY_UI_TEST
 @main
+#endif
 struct StemPlayApp: App {
     @State private var session = PlayerSession()
 

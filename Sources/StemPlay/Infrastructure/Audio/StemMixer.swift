@@ -8,6 +8,7 @@ final class StemMixer {
     private let stretch = AVAudioUnitTimePitch()
     private let clock = AVAudioPlayerNode()
     private let click = ClickTrack()
+    private var looping: LoopPlayback?
     private var clickGrid: BeatGrid?
     private var accents = true
     private var speed = 1.0
@@ -133,7 +134,8 @@ final class StemMixer {
         } else {
             return segmentStart
         }
-        return min(segmentEnd, segmentStart + Int64((Double(max(0, elapsed)) * speed).rounded()))
+        let sourceFrames = Int64((Double(max(0, elapsed)) * speed).rounded())
+        return looping?.position(after: sourceFrames) ?? min(segmentEnd, segmentStart + sourceFrames)
     }
 
     // A time-stretcher can pull input ahead of the output. Use a silent,
@@ -151,6 +153,10 @@ final class StemMixer {
         }
         let block = min(frames, 65536)
         let buffer = try silence(UInt32(block))
+        if looping != nil {
+            clock.scheduleBuffer(buffer, at: nil, options: .loops)
+            return
+        }
         var remaining = frames
         while remaining > block {
             clock.scheduleBuffer(buffer, completionHandler: nil)
@@ -182,11 +188,17 @@ final class StemMixer {
         }
     }
 
-    func play(from frame: Int64 = 0, recordingUntil end: Int64? = nil, speed: Double = 1, completion: @escaping () -> Void) throws {
+    func play(from frame: Int64 = 0, recordingUntil end: Int64? = nil, speed: Double = 1,
+              loop: Range<Int64>? = nil, completion: @escaping () -> Void) throws {
         guard files.count == Stem.allCases.count else { throw PlaybackError(message: "스템 폴더를 선택하세요.") }
         let limit = end ?? length
         guard frame >= 0, frame < limit, limit <= length else { throw PlaybackError(message: "재생 위치를 확인하세요.") }
         guard (0.5...1.5).contains(speed) else { throw PlaybackError(message: "지원하지 않는 재생 속도입니다.") }
+        if let loop, end != nil || loop.lowerBound < 0 || loop.upperBound > length || !loop.contains(frame) {
+            throw PlaybackError(message: "반복 구간을 확인하세요.")
+        }
+        looping?.cancel()
+        looping = nil
         self.speed = speed
         click.node.stop()
         clock.stop()
@@ -201,31 +213,45 @@ final class StemMixer {
         segmentEnd = limit
         if !engine.isRunning { try engine.start() }
         if route != nil && !routeMatches { throw PlaybackError(message: "출력 장치를 다시 선택하세요.") }
-        try scheduleClock(frames: max(1, Int64((Double(limit - frame) / speed).rounded())), completion: completion)
-        for (stem, file) in files {
-            var offset = frame
-            while offset < limit {
-                let count = AVAudioFrameCount(min(limit - offset, Int64(UInt32.max)))
-                nodes[stem]!.scheduleSegment(file, startingFrame: offset, frameCount: count,
-                                             at: nil, completionHandler: nil)
-                offset += Int64(count)
-            }
-        }
         var scheduled: [AVAudioPlayerNode] = []
-        if let clickGrid {
-            click.schedule(clickGrid, accent: accents, from: frame, until: limit, speed: speed)
-            scheduled.append(click.node)
-        }
-        for voice in voices.values where end == nil && !voice.removed {
-            let file = voice.file
-            let rate = file.processingFormat.sampleRate
-            let delta = Int64((Double(frame - voice.start) * rate / (sampleRate * voice.recordedSpeed)).rounded())
-            let offset = max(0, delta)
-            if offset < file.length {
-                let delay = AVAudioTime(sampleTime: max(0, -delta), atRate: rate)
-                voice.node.scheduleSegment(file, startingFrame: offset, frameCount: UInt32(file.length - offset),
-                                         at: delay, completionHandler: nil)
+        if let loop {
+            var lanes = Stem.allCases.map { LoopPlayback.Lane(nodes[$0]!, files[$0]!) }
+            for voice in voices.values where !voice.removed {
+                lanes.append(LoopPlayback.Lane(voice.node, voice.file, position: voice.start, speed: voice.recordedSpeed))
                 scheduled.append(voice.node)
+            }
+            let stream = LoopPlayback(range: loop, from: frame, speed: speed, rate: sampleRate, lanes: lanes,
+                                      click: click, grid: clickGrid, accent: accents)
+            looping = stream
+            try scheduleClock(frames: 65536, completion: completion)
+            stream.prepare()
+            if clickGrid != nil { scheduled.append(click.node) }
+        } else {
+            try scheduleClock(frames: max(1, Int64((Double(limit - frame) / speed).rounded())), completion: completion)
+            for (stem, file) in files {
+                var offset = frame
+                while offset < limit {
+                    let count = AVAudioFrameCount(min(limit - offset, Int64(UInt32.max)))
+                    nodes[stem]!.scheduleSegment(file, startingFrame: offset, frameCount: count,
+                                                 at: nil, completionHandler: nil)
+                    offset += Int64(count)
+                }
+            }
+            if let clickGrid {
+                click.schedule(clickGrid, accent: accents, from: frame, until: limit, speed: speed)
+                scheduled.append(click.node)
+            }
+            for voice in voices.values where end == nil && !voice.removed {
+                let file = voice.file
+                let rate = file.processingFormat.sampleRate
+                let delta = Int64((Double(frame - voice.start) * rate / (sampleRate * voice.recordedSpeed)).rounded())
+                let offset = max(0, delta)
+                if offset < file.length {
+                    let delay = AVAudioTime(sampleTime: max(0, -delta), atRate: rate)
+                    voice.node.scheduleSegment(file, startingFrame: offset, frameCount: UInt32(file.length - offset),
+                                             at: delay, completionHandler: nil)
+                    scheduled.append(voice.node)
+                }
             }
         }
         let start: AVAudioTime
@@ -258,10 +284,10 @@ final class StemMixer {
     func setClick(grid: BeatGrid?, accent: Bool, volume: Float) {
         click.node.volume = volume
         guard grid != clickGrid || accent != accents else { return }
-        click.node.stop()
+        if looping == nil { click.node.stop() }
         clickGrid = grid
         accents = accent
-        guard let grid, clock.isPlaying else { return }
+        guard clock.isPlaying else { return }
         let elapsed: Int64
         let start: AVAudioTime
         if engine.isInManualRenderingMode {
@@ -275,11 +301,18 @@ final class StemMixer {
             elapsed = Int64((AVAudioTime.seconds(forHostTime: host - scheduledHost) * sampleRate).rounded())
             start = AVAudioTime(hostTime: host)
         }
+        if let looping {
+            looping.replaceClick(grid, accent: accent, elapsed: elapsed, at: start)
+            return
+        }
+        guard let grid else { return }
         click.schedule(grid, accent: accent, from: segmentStart, until: segmentEnd, speed: speed, elapsed: elapsed)
         click.node.play(at: start)
     }
 
     func stop() {
+        looping?.cancel()
+        looping = nil
         click.node.stop()
         clock.stop()
         for voice in voices.values { voice.node.stop() }

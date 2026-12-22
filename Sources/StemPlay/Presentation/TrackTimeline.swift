@@ -14,7 +14,25 @@ struct TrackTimeline: View {
     @State private var titleHover: Int?
     @FocusState private var focus: Int?
     private let ruler: CGFloat = 38
+    @State private var loopPreview: Range<Int64>?
     @State private var page: Int64 = 0
+
+    // SwiftUI can update an old ForEach child after the session switches songs.
+    // Keep its index, take and file URL together, including the original index
+    // of each visible take when deleted rows are hidden.
+    private struct TakeRow: Identifiable {
+        let index: Int
+        let take: RecordedTake
+        let id: URL
+    }
+
+    private var takeRows: [TakeRow] {
+        guard let project = session.project else { return [] }
+        return project.practice.takes.enumerated().compactMap { index, take in
+            guard !take.isRemoved else { return nil }
+            return TakeRow(index: index, take: take, id: project.folder.appendingPathComponent(take.path))
+        }
+    }
 
     private var visibleFrames: Range<Int64> {
         guard session.zoomToBars, session.clickEnabled, let grid = session.grid else { return 0..<session.length }
@@ -45,12 +63,16 @@ struct TrackTimeline: View {
             let left = min(350, max(282, geometry.size.width * 0.31))
             let width = max(1, geometry.size.width - left)
             let portion = visiblePart(start: 0, length: session.length)
-            let indices = session.activeTakes
-            let count = showTakes ? max(1, indices.count) : 1
-            let height = geometry.size.height - ruler
+            let rows = takeRows
+            let count = showTakes ? max(1, rows.count) : 1
+            let strip: CGFloat = session.loopRange != nil || session.recordingRange != nil || session.showLoopSettings ? 31 : 0
+            let height = geometry.size.height - ruler - strip
             let row = max(46, height / (CGFloat(count + 1) * 1.4 + (expanded ? 6 : 0)))
             let lane = max(70, row * 1.4)
             VStack(spacing: 0) {
+                if strip > 0 {
+                    LoopStrip(session: session, frames: visibleFrames, left: left, preview: $loopPreview)
+                }
                 HStack(spacing: 0) {
                     toolbar.frame(width: left)
                     TimeRuler(session: session, frames: visibleFrames, preview: $preview)
@@ -59,14 +81,14 @@ struct TrackTimeline: View {
                 .frame(height: ruler)
                 ScrollView(.vertical) {
                     VStack(spacing: 0) {
-                        if showTakes && !indices.isEmpty {
-                            ForEach(indices, id: \.self) { index in
-                                takeRow(index, take: session.takes[index], left: left, width: width)
+                        if showTakes && !rows.isEmpty {
+                            ForEach(rows) { row in
+                                takeRow(row, left: left, width: width)
                                     .frame(height: lane)
                                     .overlay(alignment: .top) { Divider() }
                             }
                         } else {
-                            summary(left: left, width: width).frame(height: lane)
+                            summary(rows: rows, left: left, width: width).frame(height: lane)
                         }
                         HStack(spacing: 0) {
                             Button { expanded.toggle(); toggledBacking = true } label: {
@@ -107,12 +129,14 @@ struct TrackTimeline: View {
             }
             .background(alignment: .trailing) { Color.black.opacity(0.24).frame(width: width) }
             .overlay(alignment: .trailing) {
-                TimelineCursor(session: session, ruler: ruler, drag: preview, frames: visibleFrames)
+                TimelineCursor(session: session, ruler: ruler, drag: preview,
+                               loop: loopPreview ?? session.activeLoop, frames: visibleFrames)
+                    .padding(.top, strip)
                     .frame(width: width).allowsHitTesting(false)
             }
         }
         .coordinateSpace(name: "timeline")
-        .frame(minHeight: session.showClickSettings ? 302 : 355)
+        .frame(minHeight: 355 - (session.showClickSettings ? 50 : 0) - (session.showLoopSettings ? 50 : 0))
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay { RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.13)).allowsHitTesting(false) }
         .task(id: session.directory, priority: .utility) {
@@ -128,9 +152,11 @@ struct TrackTimeline: View {
         .onChange(of: session.position) {
             if session.zoomToBars && !visibleFrames.contains(session.position) { followPosition() }
         }
-        .onChange(of: session.zoomToBars) { followPosition() }
+        .onChange(of: session.zoomToBars, initial: true) { followPosition() }
+        .onChange(of: session.grid) { followPosition() }
         .onChange(of: session.clickEnabled) { followPosition() }
         .onChange(of: session.directory) {
+            loopPreview = nil
             focus = nil
             hover = nil
             moving = nil
@@ -170,27 +196,28 @@ struct TrackTimeline: View {
         .padding(.horizontal, 9)
     }
 
-    private func summary(left: CGFloat, width: CGFloat) -> some View {
-        HStack(spacing: 0) {
+    private func summary(rows: [TakeRow], left: CGFloat, width: CGFloat) -> some View {
+        let selected = session.selectedTake.flatMap { index in rows.first { $0.index == index } }
+        return HStack(spacing: 0) {
             Group {
                 if songError { Text("반주 파형 읽기 실패") }
-                else if session.activeTakes.isEmpty { Text("녹음한 테이크 없음") }
+                else if rows.isEmpty { Text("녹음한 테이크 없음") }
                 else if session.simultaneous { Text("동시 재생 · " + String(session.audibleTakes.count) + "개") }
-                else if let index = session.selectedTake { Text("테이크 " + String(index + 1)) }
+                else if let selected { Text("테이크 " + String(selected.index + 1)) }
                 else { Text("반주만") }
             }
             .foregroundStyle(.secondary).frame(width: left)
             ZStack(alignment: .leading) {
                 Color.clear
-                if !session.simultaneous, let index = session.selectedTake {
-                    let take = session.takes[index]
+                if !session.simultaneous, let selected {
+                    let take = selected.take
                     let scale = width / CGFloat(max(1, visibleFrames.count))
                     let duration = take.duration(at: session.sampleRate)
                     let part = visiblePart(start: take.position, length: duration)
-                    TakeWaveform(url: session.project?.folder.appendingPathComponent(take.path), portion: part)
+                    TakeWaveform(url: selected.id, portion: part)
                         .frame(width: CGFloat(duration) * scale * (part.upperBound - part.lowerBound))
                         .offset(x: CGFloat(max(0, take.position - visibleFrames.lowerBound)) * scale)
-                } else if !session.activeTakes.isEmpty {
+                } else if !rows.isEmpty {
                     Text("내 연주를 펼쳐 테이크 편집").font(.caption).foregroundStyle(.secondary).padding()
                 }
             }
@@ -241,7 +268,8 @@ struct TrackTimeline: View {
             .disabled(!session.canEdit)
     }
 
-    private func takeRow(_ index: Int, take: RecordedTake, left: CGFloat, width: CGFloat) -> some View {
+    private func takeRow(_ row: TakeRow, left: CGFloat, width: CGFloat) -> some View {
+        let index = row.index, take = row.take
         let scale = width / CGFloat(max(1, visibleFrames.count))
         let start = moving.flatMap { $0.index == index ? $0.start : nil } ?? take.position
         let duration = take.duration(at: session.sampleRate)
@@ -258,7 +286,7 @@ struct TrackTimeline: View {
                 Color.clear.contentShape(Rectangle()).gesture(seek(width))
                 VStack(spacing: 0) {
                     clipTitle(index, take: take, clipWidth: clipWidth, scale: scale)
-                    TakeWaveform(url: session.project?.folder.appendingPathComponent(take.path), portion: part)
+                    TakeWaveform(url: row.id, portion: part)
                         .contentShape(Rectangle()).gesture(seek(width, clip: index, offset: x))
                 }
                 .frame(width: clipWidth)
@@ -344,7 +372,7 @@ struct TrackTimeline: View {
 }
 
 private struct TakeWaveform: View {
-    let url: URL?
+    let url: URL
     let portion: Range<Double>
     @State private var peaks: [Float] = []
     @State private var failed = false
@@ -355,7 +383,6 @@ private struct TakeWaveform: View {
             .task(id: url, priority: .utility) {
                 peaks = []
                 failed = false
-                guard let url else { return }
                 do {
                     let result = try await WaveformReader.take(url)
                     try Task.checkCancellation()
@@ -444,7 +471,7 @@ private struct TimeRuler: NSViewRepresentable {
 
     func makeNSView(context: Context) -> RulerView {
         let view = RulerView()
-        view.toolTip = "드래그로 이동 · Shift+드래그로 녹음 구간 선택"
+        view.toolTip = "드래그로 이동 · Shift+드래그로 녹음 또는 반복 구간 선택"
         view.setAccessibilityElement(true)
         view.setAccessibilityLabel("시간 눈금")
         view.setAccessibilityHelp(view.toolTip)
@@ -495,6 +522,7 @@ private struct TimelineCursor: View {
     let session: PlayerSession
     let ruler: CGFloat
     let drag: Range<Int64>?
+    let loop: Range<Int64>?
     let frames: Range<Int64>
 
     private func drawGrid(_ grid: BeatGrid, rate: Double, scale: CGFloat, size: CGSize, context: inout GraphicsContext) {
@@ -528,10 +556,11 @@ private struct TimelineCursor: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let range = drag ?? session.recordingRange
+            let range = drag ?? session.recordingRange ?? loop
             let position = drag?.lowerBound ?? session.position
             let length = Int64(frames.count)
-            let grid = session.clickEnabled ? session.grid : nil
+            let showBars = session.clickEnabled || (session.snapLoop && (loop != nil || session.showLoopSettings))
+            let grid = showBars ? session.grid : nil
             let rate = session.sampleRate
             Canvas { context, size in
                 guard rate > 0, length > 0, size.width > 0 else { return }
@@ -559,8 +588,16 @@ private struct TimelineCursor: View {
                 if let range, !range.isEmpty {
                     let rect = CGRect(x: CGFloat(range.lowerBound - frames.lowerBound) * scale, y: ruler - 12,
                                       width: CGFloat(range.count) * scale, height: size.height - ruler + 12)
-                    context.fill(Path(rect), with: .color(.orange.opacity(0.16)))
-                    context.stroke(Path(rect), with: .color(.yellow.opacity(0.85)), lineWidth: 1)
+                    let repeating = loop != nil && drag == nil
+                    if repeating {
+                        var mask = Path(CGRect(origin: .zero, size: size))
+                        mask.addRect(rect)
+                        context.fill(mask, with: .color(.black.opacity(0.27)), style: FillStyle(eoFill: true))
+                        context.fill(Path(rect), with: .color(.orange.opacity(0.04)))
+                    } else {
+                        context.fill(Path(rect), with: .color(.white.opacity(0.10)))
+                    }
+                    context.stroke(Path(rect), with: .color(repeating ? .yellow.opacity(0.85) : .white.opacity(0.65)), lineWidth: 1)
                 }
                 let x = CGFloat(position - frames.lowerBound) * scale
                 context.fill(Path(CGRect(x: x - 0.8, y: ruler - 10, width: 1.6, height: size.height)), with: .color(.white))

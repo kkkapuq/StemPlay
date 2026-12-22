@@ -12,10 +12,23 @@ struct PlaybackControls: View {
 
     private var available: Bool { session.length > 0 && session.opening == nil }
     private var frame: Double { preview ?? Double(session.position) }
-    private var action: String { session.playing ? "일시정지" : session.paused ? "재개" : "재생" }
-    private var recordAction: String { session.recording ? "녹음 정지" : "녹음 시작" }
+    private var action: String {
+        if session.playing { return "일시정지" }
+        if session.recordingRange != nil { return "선택 구간 반복 재생" }
+        return session.paused ? "재개" : "재생"
+    }
+    private var recordAction: String {
+        if session.recording { return "녹음 정지" }
+        if session.recordingRange != nil { return "선택 구간 한 번 녹음" }
+        return session.loopEnabled ? "반복을 끄고 현재 위치에서 녹음" : "녹음 시작"
+    }
 
     private func time(_ frames: Int64) -> String { songTime(frames, rate: session.sampleRate) }
+
+    private var timeLabel: some View {
+        Text(time(Int64(frame)) + " / " + time(session.length))
+            .font(.callout).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+    }
 
     var body: some View {
         VStack(spacing: 4) {
@@ -31,24 +44,36 @@ struct PlaybackControls: View {
                 }
             })
             .tint(.gray)
+            .overlay {
+                if let range = session.activeLoop {
+                    GeometryReader { geo in
+                        let scale = max(0, geo.size.width - 16) / CGFloat(session.length)
+                        Capsule().fill(.yellow.opacity(0.7))
+                            .frame(width: max(2, CGFloat(range.count) * scale), height: 3)
+                            .offset(x: 8 + CGFloat(range.lowerBound) * scale, y: geo.size.height - 3)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
             .accessibilityLabel("재생 위치")
             .accessibilityValue(time(Int64(frame)))
             .disabled(session.takeBusy)
             ZStack {
                 GeometryReader { geo in
                     HStack(spacing: 6) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 9) {
-                                BeatReadout(session: session, frame: Int64(frame))
-                                Text(time(Int64(frame)) + " / " + time(session.length))
-                                    .font(.callout).foregroundStyle(.secondary)
+                        let compact = geo.size.width < 980
+                        HStack(spacing: 6) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 8) {
+                                    BeatReadout(session: session, frame: Int64(frame))
+                                    if !compact || !session.clickEnabled { timeLabel }
+                                }
+                                if compact && session.clickEnabled { timeLabel }
                             }
-                            if let range = session.recordingRange {
-                                Text("녹음 구간 " + songTime(range.lowerBound, rate: session.sampleRate, precise: true) +
-                                     " – " + songTime(range.upperBound, rate: session.sampleRate, precise: true))
-                                    .font(.caption).foregroundStyle(.yellow)
-                            }
+                            Spacer(minLength: 0)
+                            LoopControls(session: session)
                         }
+                        .frame(width: geo.size.width / 2 - 80)
                         Spacer(minLength: 0)
                         ClickControls(session: session, compact: geo.size.width < 935)
                             .frame(width: max(290, geo.size.width / 2 - 78), alignment: .trailing)
@@ -76,11 +101,14 @@ struct PlaybackControls: View {
                     Button { session.stop() } label: {
                         Image(systemName: "stop.fill").font(.title3).frame(width: 36, height: 36)
                     }
-                    .accessibilityLabel("정지").help("정지하고 처음으로").disabled(session.takeBusy)
+                    .accessibilityLabel("정지")
+                    .help(session.loopEnabled || session.recordingRange != nil ? "정지하고 반복 시작점으로" : "정지하고 처음으로")
+                    .disabled(session.takeBusy)
                 }
             }
             .frame(height: 38)
             .buttonStyle(.plain)
+            if session.showLoopSettings { LoopSettings(session: session) }
             if session.showClickSettings { BeatSettings(session: session) }
         }
         .disabled(!available)

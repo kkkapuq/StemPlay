@@ -54,6 +54,14 @@ final class PlayerSession {
     private(set) var playing = false
     private(set) var position: Int64 = 0
     private(set) var recordingRange: Range<Int64>?
+    private(set) var loopEnabled = false
+    var showLoopSettings = false
+    var snapLoop = true
+    var loopRange: Range<Int64>? { project?.practice.playbackLoop?.range(length: length) }
+    // Audition the exact selection without snapping or replacing the saved A–B.
+    private var playbackRange: Range<Int64>? { recordingRange ?? (loopEnabled ? loopRange : nil) }
+    var previewingSelection: Bool { playing && !recording && recordingRange != nil }
+    var activeLoop: Range<Int64>? { previewingSelection || loopEnabled ? playbackRange : nil }
     private(set) var length: Int64 = 0
     private(set) var sampleRate: Double = 0
     var paused: Bool { !playing && position > 0 && position < length }
@@ -470,6 +478,8 @@ final class PlayerSession {
               let source = project else { return }
         let resume = playing
         if playing { pause() }
+        let wasLooping = loopEnabled
+        loopEnabled = false
         let previous = position
         let origin = recordingRange?.lowerBound ?? (position == length ? 0 : position)
         let end = recordingRange?.upperBound ?? length
@@ -487,6 +497,7 @@ final class PlayerSession {
                 recordTask = nil
                 if clickNeedsSave { saveClick() }
                 if mixNeedsSave { saveMix() }
+                if failedToStart { loopEnabled = wasLooping }
                 if failedToStart && resume && !Task.isCancelled {
                     let reason = message
                     position = previous
@@ -674,7 +685,7 @@ final class PlayerSession {
         history.removeAll()
         project = saved
         directory = saved.stems
-        recordingRange = nil
+        resetLoop()
         title = saved.manifest.schemaVersion == 2 ? saved.folder.lastPathComponent : saved.manifest.name
         length = mixer.length
         sampleRate = mixer.sampleRate
@@ -731,7 +742,7 @@ final class PlayerSession {
             project = nil
             editingTake = nil
             history.removeAll()
-            recordingRange = nil
+            resetLoop()
             directory = url
             title = name ?? url.lastPathComponent
             message = ""
@@ -739,7 +750,9 @@ final class PlayerSession {
     }
 
     func refreshPosition() {
-        if playing && !preparingOutput { position = max(position, mixer.currentFrame) }
+        if playing && !preparingOutput {
+            position = activeLoop != nil ? mixer.currentFrame : max(position, mixer.currentFrame)
+        }
     }
 
     func pause() {
@@ -753,12 +766,18 @@ final class PlayerSession {
         let a = min(length, max(0, frame))
         let b = min(length, max(0, other ?? frame))
         position = min(a, b)
-        recordingRange = a == b ? nil : position..<max(a, b)
+        if a != b {
+            recordingRange = position..<max(a, b)
+            loopEnabled = false
+        } else if !previewingSelection || recordingRange?.contains(position) != true {
+            recordingRange = nil
+            if loopRange?.contains(position) == false { loopEnabled = false }
+        }
         if position == length { halt(at: length) }
         else if playing && !preparingOutput { play() }
     }
 
-    func stop() { halt(at: 0) }
+    func stop() { halt(at: playbackRange?.lowerBound ?? 0) }
 
     private func halt(at frame: Int64, captureEnd: UInt64? = nil) {
         if recording {
@@ -776,6 +795,7 @@ final class PlayerSession {
 
     func play() {
         guard !takeBusy, length > 0, opening == nil, !monitorPending || monitoring || playing else { return }
+        if let range = playbackRange, !range.contains(position) { position = range.lowerBound }
         if position == length { position = 0 }
         let id = UUID()
         generation = id
@@ -812,7 +832,8 @@ final class PlayerSession {
     private func schedulePlayback(recordingUntil end: Int64? = nil) throws {
         let id = UUID()
         generation = id
-        try mixer.play(from: position, recordingUntil: end, speed: playbackSpeed) { [weak self] in
+        let loop = end == nil ? playbackRange : nil
+        try mixer.play(from: position, recordingUntil: end, speed: playbackSpeed, loop: loop) { [weak self] in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == id else { return }
                 if let end {
@@ -952,5 +973,81 @@ extension PlayerSession {
             zoomToBars = false
         }
         saveClick()
+    }
+}
+
+extension PlayerSession {
+    private func resetLoop() {
+        position = 0
+        recordingRange = nil
+        loopEnabled = false
+        showLoopSettings = false
+        snapLoop = true
+    }
+
+    private func applyLoop(_ range: Range<Int64>?, enabled: Bool) {
+        let reschedule = playing && (enabled || activeLoop != nil)
+        if reschedule { refreshPosition() }
+        recordingRange = nil
+        updatePractice { $0.playbackLoop = range.map(PlaybackLoop.init) }
+        loopEnabled = enabled && range != nil
+        if let loop = activeLoop, !loop.contains(position) { position = loop.lowerBound }
+        if reschedule { play() }
+    }
+
+    func toggleLoop() {
+        guard canEdit else { return }
+        if let selection = recordingRange {
+            let range = snapLoop ? grid?.snappedLoop(selection, rate: sampleRate, length: length) ?? selection : selection
+            applyLoop(range, enabled: true)
+        } else if let range = loopRange {
+            applyLoop(range, enabled: !loopEnabled)
+        } else {
+            showClickSettings = false
+            showLoopSettings = true
+        }
+    }
+
+    func clearLoop() {
+        guard canEdit else { return }
+        if recordingRange != nil {
+            if playing { refreshPosition() }
+            recordingRange = nil
+            if playing { play() }
+        } else {
+            applyLoop(nil, enabled: false)
+        }
+    }
+
+    // Preview only while dragging. Commit once so dragging never repeatedly
+    // restarts the transport or enqueues a stream of project writes.
+    func adjustedLoop(start: Bool, frame: Int64) -> Range<Int64>? {
+        guard canEdit, recordingRange == nil, let range = loopRange else { return nil }
+        var value = frame
+        if snapLoop, let grid {
+            value = grid.barFrame(grid.nearestBar(value, rate: sampleRate), rate: sampleRate)
+        }
+        value = min(length, max(0, value))
+        if start { return value < range.upperBound ? value..<range.upperBound : nil }
+        return value > range.lowerBound ? range.lowerBound..<value : nil
+    }
+
+    func moveLoopEdge(start: Bool, to frame: Int64) {
+        guard let next = adjustedLoop(start: start, frame: frame), next != loopRange else { return }
+        applyLoop(next, enabled: loopEnabled)
+    }
+
+    func stepLoopEdge(start: Bool, forward: Bool) {
+        guard canEdit, recordingRange == nil, let range = loopRange else { return }
+        let current = start ? range.lowerBound : range.upperBound
+        let target: Int64
+        if snapLoop, let grid {
+            target = grid.stepBar(from: current, forward: forward, rate: sampleRate)
+        } else {
+            target = current + Int64((sampleRate / 10).rounded()) * (forward ? 1 : -1)
+        }
+        let value = max(0, min(length, target))
+        guard value != current, start ? value < range.upperBound : value > range.lowerBound else { return }
+        applyLoop(start ? value..<range.upperBound : range.lowerBound..<value, enabled: loopEnabled)
     }
 }

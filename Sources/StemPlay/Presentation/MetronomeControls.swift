@@ -23,6 +23,7 @@ struct ClickControls: View {
                 Divider().frame(height: 20)
                 Button {
                     session.showClickSettings.toggle()
+                    if session.showClickSettings { session.showLoopSettings = false }
                 } label: {
                     Image(systemName: session.showClickSettings ? "chevron.up" : "chevron.down")
                         .frame(width: 26, height: 30).contentShape(Rectangle())

@@ -5,6 +5,7 @@ struct PracticeState: Codable, Equatable {
     var speed = 1.0
     var tempo: Tempo?
     var metronome: MetronomeSettings?
+    var playbackLoop: PlaybackLoop?
     var takes: [Take] = []
     var selectedPath: String?
     var simultaneous: Bool?

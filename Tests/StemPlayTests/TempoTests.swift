@@ -182,6 +182,14 @@ extension StemMixerTests {
         precondition(session.takes[1].duration(at: 48000) == take.duration(at: 48000))
         session.setSimultaneous(true)
         session.restoreTempo(of: 0)
+        // Play immediately after recording. Both takes must return at A at 90 BPM.
+        session.play()
+        let repeated = try render(15040 * 2).0
+        session.refreshPosition()
+        precondition(session.position == take.position && session.previewingSelection)
+        precondition(repeated[(15040 + 4096)..<(15040 + 11000)].map(abs).max()! > 0.45)
+        session.stop()
+        session.clearLoop()
         session.play()
         let both = try render(20000).0
         session.pause()

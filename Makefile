@@ -48,3 +48,12 @@ test: .build/StemMixerTests
 	@mkdir -p .build
 	@touch .build/empty.modulemap
 	@printf '%s\n' '{"version":0,"roots":[{"type":"file","name":"$(SWIFT_INCLUDE)/module.modulemap","external-contents":"$(CURDIR)/.build/empty.modulemap"}]}' > $@
+
+# Runs the real SwiftUI timeline in an offscreen macOS window.
+.PHONY: test-song-switch
+test-song-switch: .build/SongSwitchTests
+	.build/SongSwitchTests
+
+.build/SongSwitchTests: $(APP) Tests/UI/SongSwitchTests.swift Makefile | $(OVERLAY)
+	@mkdir -p $(@D)
+	$(SWIFTC) $(FLAGS) -D STEMPLAY_UI_TEST $(filter %.swift,$^) -o $@

@@ -51,18 +51,25 @@ final class ClickTrack {
     /// Each offset is rounded once from the original anchor, including after
     /// seeks. Never add a rounded beat duration repeatedly.
     func schedule(_ grid: BeatGrid, accent: Bool, from: Int64, until: Int64, speed: Double,
-                  elapsed: Int64 = 0) {
+                  elapsed: Int64 = 0, sourceOffset: Int64 = 0) {
         guard let strong, let weak else { return }
         let rate = weak.format.sampleRate
-        let duration = Int64((Double(until - from) / speed).rounded())
-        let initial = Double(from) + Double(elapsed) * speed
+        let first = Int64((Double(sourceOffset) / speed).rounded())
+        let duration = Int64((Double(sourceOffset + until - from) / speed).rounded())
+        let initial = Double(from) + max(0, Double(elapsed) * speed - Double(sourceOffset))
         let index = Int(floor((initial - grid.origin) / grid.period(rate)))
         var beat = max(grid.firstBeat, index)
         while true {
-            let start = Int64(((grid.frame(beat, rate: rate) - Double(from)) / speed).rounded())
+            // Compare endpoints in the same source-frame domain as snapped
+            // handles. A fractional downbeat must not slip across A or B
+            // when converting a later pass to a different playback speed.
+            let source = Int64(grid.frame(beat, rate: rate).rounded())
+            guard source < until else { break }
+            if source < from { beat += 1; continue }
+            let start = Int64((Double(source - from + sourceOffset) / speed).rounded())
             guard start < duration else { break }
-            if start >= elapsed {
-                if let lead, start - elapsed >= Int64(lead.frameLength) {
+            if start >= max(first, elapsed) {
+                if let lead, start - max(first, elapsed) >= Int64(lead.frameLength) {
                     let leadStart = start - elapsed - Int64(lead.frameLength)
                     node.scheduleBuffer(lead, at: AVAudioTime(sampleTime: leadStart, atRate: rate))
                 }
