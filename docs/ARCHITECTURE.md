@@ -44,7 +44,14 @@ Domain은 프로젝트·스템·믹서 상태와 포트를 정의하고, Infrast
 
 StemSeparator의 개념 계약은 입력 파일, 모델 식별자, 출력 임시 위치, 취소 토큰을 받아 상태 이벤트와 결과 6개를 반환하는 것이다. 결과에는 역할, 상대 경로, sample rate, channel count, frame count, 모델 버전이 포함된다. 출력 역할은 vocals, drums, bass, guitar, piano, other이며 각 역할이 정확히 하나씩 있어야 한다. htdemucs_6s의 각 출력을 역할명으로 식별해 같은 이름의 WAV에 일대일 저장한다. Piano와 Other는 각각 독립된 믹서 상태를 저장·복원한다. 기타를 포함한 기존 Other를 복제하면 같은 소리가 두 번 믹싱되므로 완료 상태로 처리할 수 없다. 실제 Swift API 서명은 미정이다.
 
-M0.3은 별도 로컬 Python MLX worker로 검증한다. worker 사용 시 프로세스 인자로 경로를 전달하고 shell 문자열 보간을 피한다. 진행 이벤트와 진단 로그를 분리하고 취소 시 하위 프로세스까지 종료·임시 파일 정리한다. worker의 앱 번들링은 미검증이다.
+M0.3은 별도 로컬 Python MLX worker로 검증한다. worker 사용 시 프로세스 인자로 경로를 전달하고 shell 문자열 보간을 피한다. 진행 이벤트와 진단 로그를 분리하고 취소 시 하위 프로세스까지 종료·임시 파일 정리한다. 1.0 개인 빌드는 아래 구조로 실행기를 포함한다.
+
+### 독립형 분리 실행기
+
+- [SongSeparator](../Sources/StemPlay/Infrastructure/AI/SongSeparator.swift)는 빌드 시 넣은 `StemPlayStandalone` 값으로 실행 경로를 정한다. 개발용은 기존 `.build/m03-env`를 사용한다. 독립형은 앱에 포함한 실행기와 모델을 확인한 뒤 실행한다. 누락 시 재설치를 안내하며 개발 환경이나 네트워크로 전환하지 않는다.
+- [패키징 도구](../Tools/Package/build.py)는 고정한 패키지의 파일 목록과 검증된 모델 두 파일만 사용한다. Python 표준 라이브러리와 패키지는 `Contents/Resources/Python`, CPython과 필요한 동적 라이브러리는 `Contents/Frameworks`, 모델은 `Contents/Resources/Models`에 둔다. 번들 안에서 상대 경로로 연결한 뒤 변경한 실행 코드부터 서명한다.
+- [StemPlaySeparator](../Tools/Package/Separator.m)는 별도 프로세스에서 CPython을 UTF-8 격리 모드로 초기화한다. 앱 안의 모듈 경로만 지정하고 바이트코드 캐시와 사용자 패키지 로딩을 끈다. [분리 스크립트](../Tools/M03/separate.py)는 작업별 임시 폴더에서 내장 가중치를 링크로 참조한다. 해시 검증 기록을 이 폴더에 작성한 뒤 정리해 앱 서명과 사용자 프로젝트를 보존한다.
+- 독립형 앱은 개발용과 같은 번들 ID, 저장 경로 및 v1·v2 포맷을 쓴다. 배포 이미지에는 사용자 프로젝트와 테스트용 음원을 포함하지 않는다.
 
 ## 오디오 그래프
 

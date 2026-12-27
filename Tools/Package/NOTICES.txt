@@ -1,0 +1,14 @@
+StemPlay 1.0.0 — personal test build, arm64, ad-hoc signed, not notarized
+This build is for local evaluation. Public distribution has not been cleared.
+
+Model: htdemucs_6s, trained by Alexandre Défossez and collaborators at Meta AI Research.
+Converted MLX weights by ssmall256, listed as MIT. See Demucs.txt.
+https://huggingface.co/ssmall256/demucs-mlx
+https://github.com/facebookresearch/demucs
+https://github.com/ssmall256/demucs-mlx
+
+Python and native dependency notices are in this directory. The Python wheel
+versions are in requirements.txt. Individual package notices are included
+under ../Python/site-packages/*.dist-info/ and in the packages themselves.
+See also ../Python/site-packages/licensing/license_notes.md and
+../Python/site-packages/_soundfile_data/COPYING for libsndfile and codecs.

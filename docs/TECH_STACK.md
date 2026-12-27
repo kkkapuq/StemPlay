@@ -1,6 +1,6 @@
 # 기술 스택 및 선정 근거
 
-기준일: 2026-12-22. 로컬 구현과 실기기 측정, 배포 전 검증 항목을 구분한다.
+기준일: 2026-12-25. 로컬 구현과 실기기 측정, 배포 전 검증 항목을 구분한다.
 
 | 영역 | 기존 기술안 | 선정 근거 | 현재 상태 |
 | --- | --- | --- | --- |
@@ -13,13 +13,13 @@
 | 장치 제어 | Core Audio · 입력 전용 AUHAL · AVAudioSourceNode | 다중 출력을 그대로 사용하고 입력과 출력 사이에 Swift Synchronization 기반 순환 버퍼 사용 | 다중 출력 기기에서 무음 재생·탐색·재개 확인. 사용자가 OBS 정상 송출과 체감 지연 없음을 확인했다. 왕복 지연 수치는 미측정 |
 | 디코딩 | AVFoundation | 로컬 음원 디코딩 및 포맷 처리 | WAV·MP3 직접 분리, MP4·M4A 첫 오디오 트랙을 AVAssetReader로 추출. 로컬 시험 파일 검증, 코덱별 호환성 추가 확인 |
 | AI | MLX + HTDemucs | Apple Silicon을 우선 활용하려는 기존 방향 | Python MLX 6스템 추론 확인 |
-| PoC 실행기 | Python MLX worker | M0.3에서 별도 프로세스로 추론 검증 | 앱 패키징 미검증 |
+| 분리 실행기 | CPython 3.12 · Python MLX worker | 개발용 가상환경과 독립형 앱의 내장 프로세스 분리 | 로컬 DMG의 6스템 분리 확인. 별도 Mac 설치 검증 대기 |
 | 저장 | Codable / JSON / WAV | 읽기 쉬운 메타데이터와 재사용 가능한 분리 음원 | v1은 녹음 상태를 별도 practice.json에 자동 저장하고 v2 .stemplay는 문서 안에 함께 보관한다. 6개 WAV·믹서 복원 검증. 입력 콜백·Swift Synchronization 원자 연산·모노 WAV·테이크 전용 AVAudioPlayerNode로 1× 녹음과 재생 구현. 실기기 정렬 미검증 |
 | 효과 | Audio Unit | 네이티브 효과 처리·확장 후보 | P1, MVP 필수 아님 |
 
 ## MLX + HTDemucs를 확정 기술로 쓰지 않는 이유
 
-M0.3은 Python demucs-mlx 1.6.1, MLX 0.32.5와 htdemucs_6s를 사용한다. 모델의 여섯 출력은 역할명으로 대응시키고 Piano와 Other를 독립 보존한다. M2 Pro에서 캐시된 가중치로 오프라인 추론을 확인했다. 6개 독립 WAV 저장과 역할별 샘플 일치를 검증했다. 대표곡 엘저넌 청취에서 피아노 Solo에 다른 소리가 조금 섞였다. 가중치 재배포 조건과 모델·실행기 번들링은 후속 검증 항목이다.
+M0.3은 Python demucs-mlx 1.6.1, MLX 0.32.5와 htdemucs_6s를 사용한다. 모델의 여섯 출력은 역할명으로 대응시키고 Piano와 Other를 독립 보존한다. M2 Pro에서 캐시된 가중치로 오프라인 추론을 확인했다. 6개 독립 WAV 저장과 역할별 샘플 일치를 검증했다. 대표곡 엘저넌 청취에서 피아노 Solo에 다른 소리가 조금 섞였다. 모델·실행기를 개인용 앱에 포함했다. 공개 릴리스 전 배포 조건과 고지 검토가 남아 있다.
 
 검증 순서: 실제 구현 저장소 확보 → 라이선스/가중치 출처 확인 → 의존성 고정 → 기준 음원으로 6스템 생성 → 기준 구현 대비 길이·품질 비교 → 긴 음원 메모리·취소 → 앱 번들/오프라인 실행. 어느 단계든 실패하면 실패 근거를 기록하고 기술 선택을 재검토한다.
 
@@ -40,9 +40,10 @@ Python MLX는 호환성을 자동 해결하는 대안이 아니다. 그 경로�
 
 ## 배포와 버전
 
-기존 목표는 macOS 15+ / Apple Silicon 우선이다. Swift/Xcode/MLX/Python·모델 버전은 검증 후 고정한다. 검증 Mac은 M2 Pro·16 GiB이며 Scarlett Solo 4세대에서 반주와 악기의 동시 출력을 확인했다. Intel 지원을 암묵적으로 약속하지 않는다.
-
-사용료 무료와 서명·공증·배포에 드는 개발자 비용은 구분한다. 배포 채널, 서명 여부, Python 런타임 및 모델 동봉/다운로드 방식은 미정이다. 모델 준비 후 오프라인 사용은 필수다. 검증 전 설치 명령·패키지 이름·모델 다운로드 URL을 지어내지 않는다.
+- **버전** — 일반 앱은 macOS 15 빌드 대상을 유지한다. 개인용 1.0.0 빌드 1은 arm64 전용이다. 이번 MLX 0.32.5의 `core`, `libmlx`, `libjaccl`에 기록된 최소 버전은 모두 26.2다. 이 값을 앱 배포 대상으로 지정했다. 26.2 실기기와 Intel은 미검증이다.
+- **무료 배포** — Command Line Tools의 clang, swiftc, install_name_tool, codesign, iconutil, hdiutil로 만든다. Python 3.12.12와 [고정 패키지](../Tools/M03/requirements.txt)를 사용했다. ad-hoc 서명은 Developer ID나 Apple 공증을 제공하지 않는다. [Apple의 배포 안내](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)와 [다운로드 앱 실행 정책](https://support.apple.com/ko-kr/102445)을 참고한다.
+- **모델** — [MLX 모델 카드](https://huggingface.co/ssmall256/demucs-mlx)는 Meta의 체크포인트 변환본에 MIT를 표기한다. [Demucs 원본](https://github.com/facebookresearch/demucs)과 [변환기](https://github.com/ssmall256/demucs-mlx)를 구분한다. 가중치와 설정 파일의 SHA-256을 demucs-mlx 1.6.1의 공개 목록과 대조한다.
+- **공개 전 검토** — 앱의 `Contents/Resources/Licenses`와 `Python/site-packages` 아래에 고지 파일을 넣었다. GitHub Releases 공개 전 모델·런타임·코덱별 조건과 libsndfile·libsoxr 등 의존성의 고지 및 소스 제공 범위를 점검한다. App Store 등록과 유료 개발자 계정은 이번 계획에 포함하지 않는다.
 
 ## 확인한 공식 자료
 

@@ -57,3 +57,23 @@ test-song-switch: .build/SongSwitchTests
 .build/SongSwitchTests: $(APP) Tests/UI/SongSwitchTests.swift Makefile | $(OVERLAY)
 	@mkdir -p $(@D)
 	$(SWIFTC) $(FLAGS) -D STEMPLAY_UI_TEST $(filter %.swift,$^) -o $@
+
+# Free, offline personal distribution. Keep the development bundle intact.
+RELEASE = .build/personal
+.PHONY: dmg test-dmg
+$(RELEASE)/Info.plist: Resources/Info.plist Makefile
+	@mkdir -p $(@D)
+	cp $< $@
+	plutil -replace CFBundleShortVersionString -string 1.0.0 $@
+	plutil -replace LSMinimumSystemVersion -string 26.2 $@
+	plutil -replace CFBundleIconFile -string StemPlay.icns $@
+	plutil -replace StemPlayStandalone -bool true $@
+
+$(RELEASE)/StemPlay: $(RELEASE)/Info.plist $(APP) Makefile | $(OVERLAY)
+	$(SWIFTC) $(subst arm64-apple-macos15.0,arm64-apple-macos26.2,$(FLAGS)) -O -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker $< $(APP) -o $@
+
+dmg: $(RELEASE)/StemPlay
+	.build/m03-env/bin/python -I -B Tools/Package/build.py
+
+test-dmg: .build/StemMixerTests
+	python3 Tests/check_dmg.py

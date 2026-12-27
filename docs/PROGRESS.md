@@ -1,6 +1,15 @@
 # 개발 진행 상황 및 의사결정 기록
 
-최종 갱신: 2026-12-22 (Asia/Seoul)
+최종 갱신: 2026-12-25 (Asia/Seoul)
+
+## 2026-12-25 무료 독립형 DMG 1.0.0 개인 빌드
+
+- 사용자 결정으로 EQ와 Audio Unit 효과를 보류했다. Apple Silicon용 무료 독립형 B안을 채택했다. 배포 채널은 GitHub Releases로 정했고 App Store 등록과 유료 서명·공증은 계획에서 제외했다. 외부 게시와 사용자 응용 프로그램 폴더 설치는 진행하지 않았다.
+- [패키징 도구](../Tools/Package/build.py)로 `dist/StemPlay-1.0.0-arm64.dmg`와 같은 이름의 `.sha256`을 생성했다. 개인용 빌드 1은 약 171 MiB, 앱은 약 399 MiB다. 산출물은 Git에서 제외한다. [설치법](../README.md#stemplay-100-개인-테스트용-dmg)
+- M2 Pro·16 GiB·macOS 26.6.2에서 CPython 3.12.12, demucs-mlx 1.6.1, MLX 0.32.5와 htdemucs_6s를 묶었다. MLX의 최소 OS에 맞춰 DMG는 26.2 이상으로 설정했다. 26.2에서의 실측은 남아 있다.
+- 첫 복사본에서 mlx-audio-io가 원본 파일 검증 목록을 찾지 못했다. 배포 패키지의 RECORD와 변경하지 않은 실행 파일의 기존 서명을 보존했다. 한글 경로에서 발생한 문자 디코딩 실패는 내장 Python을 UTF-8 모드로 초기화해 해결했다.
+- `make test-dmg`에서 체크섬, 이미지, Applications 링크, 한글 경로로 복사 후 추출, 합성 WAV 분리와 분리 후 서명을 확인했다. 별도 시험 복사본에서 앱의 분리 경로를 사용해 두 테이크를 저장하고 새 프로세스에서 복원했다. 서명된 실제 앱 복사본의 메인 창이 열렸다. 추가로 네트워크·프로젝트·Homebrew·기존 모델 캐시 접근을 제한한 내장 분리기에서 여섯 WAV를 확인했다.
+- 별도로 개발 빌드와 `make test`, `make test-song-switch`, `Tests/check_package.py`, `Tests/check_import.py`를 실행해 60건의 통과 기록을 확인했다. 별도 Mac·실제 오디오인터페이스·인터넷 다운로드 후 실행 검증은 [로드맵](ROADMAP.md#독립형-dmg)에 남겼다.
 
 ## 2026-12-22 사용자 확인과 회귀 검사
 
@@ -76,7 +85,7 @@
 
 ### 다음 세션 인수인계
 
-**다음 기능** — [로드맵 12번](ROADMAP.md#남은-작업)은 EQ와 Audio Unit 효과다. 먼저 EQ를 어느 소리에 적용할지, 저장·복원 범위를 어떻게 정할지 기획하고 목업을 검토하는 순서를 제안한다.
+**1.0 개인 테스트 우선** — [독립형 DMG](ROADMAP.md#독립형-dmg)를 별도 Mac에 설치해 새 곡 분리, 오디오 입력 허용과 악기 녹음, 기존 프로젝트 열기를 확인한다. v1 자동 저장과 `.stemplay`를 구분한다. 모델·동봉 라이브러리의 재배포 조건과 다운로드한 앱의 실행 제한을 검토한 뒤 별도 요청 시 GitHub Releases에 게시한다. EQ와 Audio Unit 효과는 보류한다.
 
 **A–B 구간 반복 재생** — [조작 방법](../README.md#ab-구간-반복)과 사용자 재시험을 반영했다. 구간 녹음 직후 ▶는 선택 시각을 그대로 반복하고 ‘반복 저장’은 마디 맞춤을 적용해 곡별 A/B를 갱신한다. 구간 녹음은 여전히 한 번에 한 테이크다. 추후 장치 전환과 변속 시 경계 음질을 확인한다.
 
@@ -98,7 +107,7 @@
 
 | 기획·설계 항목 | 현재 코드에서 확인할 곳 | 판정과 후속 조치 |
 | --- | --- | --- |
-| F01–F03 사전 분리 | [SongSeparator.start](../Sources/StemPlay/Infrastructure/AI/SongSeparator.swift), [separate](../Tools/M03/separate.py) | 모델의 여섯 역할을 각각 저장한다. 로컬 Python 실행기와 가중치 캐시에 의존한다. 새 Mac 설치 및 모델 누락은 M2에서 확인한다. |
+| F01–F03 사전 분리 | [SongSeparator.start](../Sources/StemPlay/Infrastructure/AI/SongSeparator.swift), [separate](../Tools/M03/separate.py) | 모델의 여섯 역할을 각각 저장한다. 개발 빌드는 로컬 가상환경을 쓰고 개인용 DMG는 실행기와 가중치를 포함한다. 새 Mac 설치 및 모델 누락은 M2에서 확인한다. |
 | F04–F05·N04 공통 재생 | [StemMixer.play](../Sources/StemPlay/Infrastructure/Audio/StemMixer.swift), [MixerState](../Sources/StemPlay/Domain/MixerState.swift) | 공통 시작 시각과 프레임을 사용한다. 512프레임에서 확인한 실기기 정렬 결과를 다른 버퍼에 적용할 때는 재확인이 필요하다. |
 | F06 장치·채널 | [AudioRoute](../Sources/StemPlay/Infrastructure/Audio/AudioDevice.swift), [채널 선택](../Sources/StemPlay/Presentation/StemPlayApp.swift) | 입력·출력 장치와 입력 채널을 선택한다. 출력은 첫 스테레오 쌍을 사용한다. F06의 ‘채널’에 별도 출력 쌍 선택까지 포함할지는 미확정이다. |
 | F07·N05 저지연 | [PlayerSession.startMonitor / endMonitor / resetRoute](../Sources/StemPlay/Application/PlayerSession.swift), [StemMixer.configure / releaseRoute](../Sources/StemPlay/Infrastructure/Audio/StemMixer.swift) | 입력 전용 AUHAL과 다중 출력 재생을 분리했다. [MonitorBuffer](../Sources/StemPlay/Infrastructure/Audio/MonitorBuffer.swift)가 독립 단일 인터페이스의 버퍼 선택과 조건부 복원을 담당한다. 일반 앱 실기기 확인은 남았다. [첫 작업의 완료 기준](ROADMAP.md#일반-앱-저지연-모니터링)을 따른다. |
@@ -121,7 +130,7 @@
 - [x] **악기 출력 증폭** — 최대 200% 조절과 클리핑 경고를 구현했고 사용자가 테스트했다.
 - [x] **P1 메트로놈 C안** — 4/4 정렬과 첫 박 강조, 클릭 음량 조절을 구현했다.
 - [x] **P1 A–B 반복 구현** — 선택 반복과 곡별 구간 저장을 구현했다. 녹음 직후 ▶ 재생을 수정하고 사용자 테스트를 마쳤다.
-- [ ] **P1 연습 편의** — EQ와 Audio Unit 효과가 남아 있다.
+- [x] **1.0 개인용 DMG** — 무료 로컬 서명과 설치 복사본 시험 완료. EQ와 Audio Unit 효과는 보류한다.
 - [ ] **메트로놈 실기기 인수** — 오디오인터페이스를 사용할 수 있을 때 [연주와 송출 검증](ROADMAP.md#메트로놈과-클릭-음량)을 진행한다. A–B 반복의 선행 조건에서 제외한다.
 
 ### 후순위 — 원인 분석과 종합 검증
@@ -129,7 +138,7 @@
 - [ ] 엘저넌 약 2:00 Other의 기타 소리가 분리 파일과 앱 출력에서 각각 어떻게 나타나는지 비교한다.
 - [ ] 저장 대기 중 프로젝트 전환 응답, 모델 누락·권한 거부, 쓰기 도중 공간 소진과 복구를 점검한다.
 - [ ] 장치 조합별 클록·샘플레이트, 앱 모니터 지연·드롭아웃, VoiceOver를 확인한다.
-- [ ] 모델과 가중치 배포 조건을 확인하고 앱 패키징, 새 Mac 설치 및 오프라인 복원, [MVP 인수 시나리오](REQUIREMENTS.md#mvp-인수-시나리오)를 마친다.
+- [ ] 모델과 가중치 배포 조건을 확인하고 새 Mac 설치 및 오프라인 복원, [MVP 인수 시나리오](REQUIREMENTS.md#mvp-인수-시나리오)를 마친다.
 
 ## 설계 출처와 상태
 
@@ -176,6 +185,7 @@
 | D033 | A–B 구간 반복 재생 기획 | 2026-12-22 사용자 요청 | 메트로놈 실기기 검증은 보류하고 구간 반복의 기획과 UI 목업을 먼저 진행한다. 구현 결정은 D034에 기록한다. |
 | D034 | A–B 구간 반복 재생 구현 | 2026-12-22 사용자 확정 | 기존 Shift+드래그와 녹음 동작을 유지하고 반복 버튼을 별도로 둔다. 한 곡에 원곡 프레임 기준으로 A/B 한 쌍을 저장한다. |
 | D035 | 선택 구간에서 ▶로 즉시 반복하고 ‘반복 저장’으로 곡별 구간을 갱신 | 2026-12-22 수정 후 사용자 테스트 완료 | 임시 선택은 마디 맞춤과 기존 저장 구간에 영향을 받지 않는다. 구간 녹음은 한 번만 실행한다. |
+| D036 | EQ·Audio Unit 보류, 무료 독립형 DMG B안과 향후 GitHub Releases 배포 | 2026-12-25 사용자 확정 | 1.0.0 개인 테스트 우선. App Store·유료 계정·공증 의존성 없음. |
 
 ## 미해결 항목
 
@@ -183,7 +193,7 @@
 - 검증 Mac은 M2 Pro·16 GiB. 남은 환경 확인 항목은 최소 OS/개발 도구 버전.
 - 검증한 가중치의 재배포 조건과 앱 번들 고지 방식.
 - 지원 입력 형식, 저장 WAV 규격, 원본 복사 정책.
-- 모델 초기 준비와 완전 오프라인 설치 방식, 서명/공증/배포 채널.
+- 별도 Mac에서의 오프라인 설치, GitHub에서 내려받은 비공증 앱의 실행 제한.
 - 분리 시간·메모리·품질·왕복 지연의 합격 기준.
 - 별도 믹스 내보내기, Intel, 영상 재생, 실시간 AI 분리의 후속 우선순위.
 

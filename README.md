@@ -6,6 +6,17 @@
 
 개발을 이어갈 때는 [기획과 구현 대조표](docs/PROGRESS.md#다음-세션-인수인계)와 [남은 작업](docs/ROADMAP.md#남은-작업)을 먼저 확인한다.
 
+## StemPlay 1.0.0 개인 테스트용 DMG
+
+**Apple Silicon · macOS 26.2 이상 대상.** 이 빌드는 무료이며 실행에 Homebrew, Python 설치, 모델 다운로드나 계정이 필요 없다. macOS 26.6.2에서 확인했다.
+
+1. 개발 중인 StemPlay에서 진행 중인 녹음·저장을 끝내고 앱을 종료한다. 개발용과 설치용은 같은 로컬 프로젝트를 사용한다.
+2. `dist/StemPlay-1.0.0-arm64.dmg`를 열고 **StemPlay.app**을 **Applications**로 드래그한다. 기존 앱이 있으면 보관 여부를 먼저 확인한다.
+3. 디스크 이미지를 추출한 뒤 **응용 프로그램**에서 StemPlay를 연다. **원곡 열기…**로 아직 분리하지 않은 곡을 선택해 여섯 트랙을 확인한다.
+4. 모니터링이나 녹음을 처음 사용할 때 macOS의 마이크 접근 요청을 확인한다. 기존 `.stemplay` 파일은 앱 메뉴에서 연다.
+
+로컬 임시 서명 빌드이며 Apple 공증은 받지 않았다. 인터넷에서 내려받은 복사본은 [macOS의 앱 실행 정책](https://support.apple.com/ko-kr/102445)에 따라 차단될 수 있다. GitHub Releases 공개는 [별도 단계](docs/ROADMAP.md#독립형-dmg)다.
+
 ## 해결하려는 문제
 
 실시간 AI 분리에서 생기는 처리 지연을 연주 중에 부담하지 않도록, 파일을 먼저 분리하고 생성된 WAV를 동기화 재생한다. 예를 들어 베이스 파트를 끄고 오디오인터페이스에 연결한 베이스를 반주와 함께 모니터링한다. 사전 분리는 AI 추론 지연을 재생 경로에서 제거하지만, 장치·버퍼·입력 모니터링 지연까지 0으로 만들지는 않는다.
@@ -14,7 +25,7 @@
 
 - 사용자 확정: 완전 무료, 서버 없는 로컬 처리, macOS only, MVP 우선.
 - 기존 설계안 유지: Swift/SwiftUI, AVAudioEngine/Core Audio, MLX+HTDemucs 후보, WAV와 JSON 저장.
-- 기존 목표 환경: macOS 15 이상, Apple Silicon 우선. 실제 최소 버전과 Intel 지원은 검증 전이다.
+- 개발용 Swift 앱은 macOS 15를 대상으로 빌드한다. 개인용 DMG는 내장 MLX에 맞춰 Apple Silicon과 macOS 26.2 이상으로 제한한다.
 - P0: 파일 가져오기, 원곡 하나에서 Vocals · Drums · Bass · Guitar · Piano · Other 6트랙 자동 분리, 진행 상태·취소, 동기화 재생·탐색, 볼륨·Mute·Solo, 악기 입력 모니터링, 출력 장치, 프로젝트 저장·복원.
 - P1: 파형, [메트로놈](#메트로놈), [A–B 구간 반복](#ab-구간-반복), EQ, Audio Unit 효과.
 - P2: 이동 가능한 `.stemplay` 패키지 저장·열기를 지원한다. 기본 속도나 원하는 연습 템포에서 악기 입력을 녹음하고 테이크를 골라 반주와 다시 듣는다. 원래 언급된 실시간 입력 AI 분리·영상 재생은 장기 검토이며 이번 MVP에 포함하지 않는다.
@@ -38,7 +49,7 @@ Sources/StemPlay/
 
 ## 6스템 재생 앱 실행 방법
 
-macOS 15 이상에서 프로젝트 루트의 `make run`로 실행한다.
+설치한 앱을 실행하거나, 개발 시에는 프로젝트 루트에서 `make run`을 실행한다. 개발 빌드에서 새 곡을 분리하려면 아래 M0.3 환경도 준비한다.
 
 1. **원곡 열기…**에서 WAV·MP3·M4A·MP4 중 파일 하나를 선택한다. MP4에서는 첫 번째 오디오 트랙만 가져온다. 저장된 프로젝트를 확인한 뒤 처음 여는 음원은 로컬에서 분리한다. 작업 중에는 취소할 수 있다.
 2. **6 stems · 재생 준비**가 표시되면 ▶로 재생하고 같은 버튼으로 일시정지·재개한다. 왼쪽에 경과/전체 시간이 표시된다. 탐색 바를 놓으면 재생 중에는 새 위치에서 이어지고 멈춘 상태에서는 위치만 바뀐다. 오른쪽 ■는 처음으로 정지한다. 곡이 끝나면 ▶로 처음부터 다시 재생한다. 분리가 끝나면 앱이 결과를 자동 보존하고 재생 버튼 왼쪽의 빨간 원으로 녹음할 수 있다.
@@ -150,6 +161,20 @@ python3.12 -m venv .build/m03-env
 .build/m03-env/bin/pip install -r Tools/M03/requirements.txt
 DEMUCS_MLX_CACHE_DIR="$PWD/.build/m03/weights" .build/m03-env/bin/python -c 'from demucs_mlx.api import Separator; Separator(model="htdemucs_6s").close()'
 ```
+
+## 개발자용 DMG 생성
+
+위 M0.3 준비를 마친 Apple Silicon 빌드 Mac에서 실행한다. 빌드에는 Command Line Tools와 macOS 26.2 이상을 대상으로 빌드할 수 있는 SDK, Homebrew의 Python 3.12 및 해당 종속 라이브러리(openssl@3, mpdecimal, xz)를 사용한다. 테스트용 설치 Mac에는 이 개발 도구들이 필요 없다.
+
+```sh
+make dmg
+make test-dmg
+(cd dist && shasum -a 256 -c StemPlay-1.0.0-arm64.dmg.sha256)
+```
+
+- `make dmg`는 별도 최적화 빌드를 만들고 내장 실행기·모델·아이콘과 앱을 서명한다. 이미지 검사를 통과하면 `dist/`에 DMG와 SHA-256 파일을 생성한다. 같은 버전의 이전 산출물은 교체한다. Git 추적이나 자동 업로드는 하지 않는다.
+- `make test-dmg`는 이미지를 읽기 전용으로 열어 임시 경로에 복사하고 추출한다. 내장 분리기로 합성 신호를 처리하고 서명을 재검사한다. 별도 시험 복사본에서는 가져오기와 테이크 저장·복원도 검사한다.
+- 공개 전 모델 출처와 재배포 조건, 의존성 고지, 별도 Mac에서 권한 및 다운로드 후 실행을 확인한다. [기술 스택](docs/TECH_STACK.md#배포와-버전)과 [진행 기록](docs/PROGRESS.md)을 참고한다.
 
 ## 빌드와 회귀 테스트
 

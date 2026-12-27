@@ -22,6 +22,19 @@ def separate(song, destination):
         raise FileExistsError(f"Choose a new output directory: {destination}")
     if not song.is_file():
         raise FileNotFoundError(song)
+    # demucs-mlx writes verification stamps beside the weights. Keep the
+    # signed app read-only, even after a Finder copy to a writable folder.
+    if models := os.environ.get("STEMPLAY_MODELS"):
+        with tempfile.TemporaryDirectory(dir=destination.parent) as cache:
+            for name in ("htdemucs_6s.safetensors", "htdemucs_6s_config.json"):
+                (Path(cache) / name).symlink_to(Path(models) / name)
+            os.environ["DEMUCS_MLX_CACHE_DIR"] = cache
+            run_separator(song, destination)
+    else:
+        run_separator(song, destination)
+
+
+def run_separator(song, destination):
     with Separator(model="htdemucs_6s", batch_size=1, seed=0) as separator:
         original, stems = separator.separate_audio_file(song)
         if set(stems) != set(ROLES):
